@@ -30,7 +30,7 @@ const deps: Deps = {
   },
   background: (work) => EdgeRuntime.waitUntil(work),
   settings: {
-    dashboardOrigin: env("DASHBOARD_ORIGIN"),
+    dashboardOrigin: env("DASHBOARD_ORIGIN") || "https://eatinbudget23-source.github.io",
     platformLimitUsd: Number(env("PLATFORM_MONTHLY_AI_LIMIT_USD") || 10),
     debounceMs: 4000,
   },

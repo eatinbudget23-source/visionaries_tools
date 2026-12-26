@@ -35,11 +35,10 @@ Never commit a key. This repository is public.
    ```bash
    supabase link --project-ref <project ref>
    supabase db push
-   supabase secrets set DASHBOARD_ORIGIN=https://<owner>.github.io
    supabase functions deploy studio
    ```
 2. **AI key.** In Supabase, open Edge Functions, then Secrets, and add `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
-3. **Dashboard.** In GitHub, set Settings, Pages, Source to "GitHub Actions". Add the repository variables `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, then run the Dashboard workflow.
+3. **Dashboard.** In GitHub, set Settings, Pages, Source to "GitHub Actions". Then run the Dashboard workflow. For another Supabase project, change the address and publishable key in `.github/workflows/dashboard.yml`.
 4. **First admin.** In Supabase, open Authentication, turn off new sign-ups and add a user. Then run this in the SQL editor:
    ```sql
    insert into studio.staff (email, role) values ('<that email, lowercase>', 'admin');
@@ -49,6 +48,7 @@ Never commit a key. This repository is public.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `DASHBOARD_ORIGIN` | `https://eatinbudget23-source.github.io` | Where the dashboard and demo page are hosted |
 | `PLATFORM_MONTHLY_AI_LIMIT_USD` | `10` | AI spending ceiling for all businesses together |
 | `META_GRAPH_VERSION` | `v26.0` | Meta Graph API version |
 
