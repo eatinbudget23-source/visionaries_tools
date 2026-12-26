@@ -172,8 +172,9 @@ export function mountChat(host: HTMLElement, options: ChatOptions): { destroy():
 
   async function submit(): Promise<void> {
     const text = input.value.trim();
-    if (text && !busy) ideas?.remove();
-    if (!text || busy) return;
+    // Until the chat has connected, the text stays in the box.
+    if (!text || busy || !session) return;
+    ideas?.remove();
     busy = sendButton.disabled = true;
     input.value = "";
     const bubble = add("customer", text);
