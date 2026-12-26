@@ -24,14 +24,14 @@ export function Knowledge({ business, admin, manager, refresh }: PageProps) {
         <Field label="Title"><input name="title" defaultValue={entry?.title} maxLength={200} required /></Field>
         <Field label="Topic"><select name="topic" defaultValue={entry?.topic}>{TOPICS.map((t) => <option key={t} value={t}>{words(t)}</option>)}</select></Field>
       </div>
-      <Field label="What the assistant may say" hint={entry?.status === "approved" ? "Saving a change sends this entry back for approval." : undefined}>
+      <Field label="What the agent may say" hint={entry?.status === "approved" ? "Saving a change sends this entry back for approval." : undefined}>
         <textarea name="content" defaultValue={entry?.content} maxLength={4000} dir="auto" required />
       </Field>
       <Field label="Where this comes from"><input name="source" defaultValue={entry?.source} maxLength={500} /></Field>
     </Form>
   );
   return (
-    <Page title="Knowledge" intro="The assistant states facts only from approved entries. Anything else goes to a person."
+    <Page title="Knowledge" intro="The agent states facts only from approved entries. Anything else goes to a person."
       action={editing !== "new" && <button className="primary" onClick={() => setEditing("new")}>Add entry</button>}>
       {editing === "new" && <div className="sheet pad">{form()}</div>}
       {!data ? <Loading error={error} /> : (

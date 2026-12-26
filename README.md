@@ -4,7 +4,7 @@ A collection of tools for the Visionaries project.
 
 ## Visionaries AI Studio
 
-AI assistants for many businesses from one backend. A client can own several agents. Each agent has its own approved knowledge, inbox, leads, website chat, WhatsApp numbers and spending limit. Clients sign in and see only their own agents. Eat in Budget and Visionaries are the first two.
+A multi-tenant platform where businesses create, train and manage AI agents. Website chat and WhatsApp are the first two channels. A client can own several agents. Each agent has its own approved knowledge, inbox, leads, website chat, WhatsApp numbers and spending limit. Clients sign in and see only their own agents. Eat in Budget and Visionaries are the first two.
 
 | Part | Where | What it does |
 |---|---|---|

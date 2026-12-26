@@ -46,7 +46,7 @@ export function NewAgent({ done }: { done: (id: string) => Promise<void> }) {
               <select name="client_id">{clients.data.clients.filter((c) => c.status === "active").map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
             </Field>
             <Field label="Agent name" hint="Customers see this name."><input name="name" maxLength={120} required /></Field>
-            <Field label="What the business does" hint="The assistant reads this. Keep prices and policies in Knowledge."><textarea name="description" maxLength={2000} /></Field>
+            <Field label="What the business does" hint="The agent reads this. Keep prices and policies in Knowledge."><textarea name="description" maxLength={2000} /></Field>
             <ModelFields models={data} />
           </Form>
         </div>
@@ -116,7 +116,7 @@ function Settings({ data, models, admin, manager, reload }: { data: Business; mo
           </div>}
           <Rows legend="Why customers write" items={intents} set={setIntents} blank={{ key: "", description: "" }} columns={[["key", "short_name"], ["description", "Description"]]} />
           <Rows legend="Details to collect for a lead" items={fields} set={setFields} blank={{ key: "", label: "", required: true }} columns={[["key", "short_name"], ["label", "Label"]]} flag={["required", "Required"]} />
-          <Rows legend="Links the assistant may share" items={links} set={setLinks} blank={{ label: "", url: "" }} columns={[["label", "Label"], ["url", "https://"]]} />
+          <Rows legend="Links the agent may share" items={links} set={setLinks} blank={{ label: "", url: "" }} columns={[["label", "Label"], ["url", "https://"]]} />
         </Form>
       </fieldset>
     </Page>
