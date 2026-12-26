@@ -3,7 +3,7 @@ import { type Deps, logError } from "../deps.ts";
 import type { Tx } from "../db.ts";
 import type { Secrets, SendResult } from "../messaging/types.ts";
 import { loadSecrets, recordMessageCost, recordSend } from "./channels.ts";
-import { claimJob, type Job, MAX_ATTEMPTS, openHandover, recoverJobs } from "./jobs.ts";
+import { claimJob, type Job, MAX_ATTEMPTS, MISSING_FACT, openHandover, recoverJobs } from "./jobs.ts";
 import { asDraft, type Business, type Draft, DRAFT_SCHEMA, type Entry, notes, systemPrompt } from "./prompt.ts";
 import { problemsWith } from "./validate.ts";
 
@@ -181,7 +181,7 @@ function handoverFor(draft: Draft, conversation: Conversation): Outcome["handove
   if (draft.request_type === "human_request") return { reason: "human_request", details };
   const needsStaff = ["order_status", "cancellation", "refund", "complaint"].includes(draft.request_type);
   if (needsStaff && (draft.order_number || conversation.order_number)) return { reason: draft.request_type, details };
-  if (draft.handover) return { reason: needsStaff ? draft.request_type : "unanswered_question", details };
+  if (draft.handover) return { reason: needsStaff ? draft.request_type : MISSING_FACT, details };
   return null;
 }
 

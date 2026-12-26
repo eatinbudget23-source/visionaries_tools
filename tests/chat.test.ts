@@ -149,3 +149,17 @@ test("a link stops opening new chats at its daily limit, even when the address c
     s.call("POST", "/chat/session", { token: link.token }, { origin: DASHBOARD, "x-forwarded-for": address });
   expect([(await open("1.1.1.1")).status, (await open("2.2.2.2")).status, (await open("3.3.3.3")).status]).toEqual([200, 200, 429]);
 });
+
+test("a missing fact alerts the team while the AI goes on, until something needs a person", async () => {
+  const chat = await s.chat(s.eib);
+  s.state.drafts = [draft({ reply: "I'll check that with the team. What's your name?", handover: true, handover_reason: "Payout days unknown" })];
+  expect((await chat.say("When are payouts?")).data.with_team).toBe(false);
+  s.state.drafts = [draft({ reply: "Thanks, Sara!", lead_kind: "seller", lead_fields: [{ key: "name", value: "Sara" }] })];
+  expect(last(await chat.say("Sara")).body).toBe("Thanks, Sara!");
+  const waiting = async () => (await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`)).data[0];
+  expect(await waiting()).toMatchObject({ reason: "unanswered_question", status: "waiting", ai_paused: false });
+
+  s.state.drafts = [draft({ request_type: "human_request", reply: "I'll pass this to the team." })];
+  expect((await chat.say("I want to talk to a person")).data.with_team).toBe(true);
+  expect(await waiting()).toMatchObject({ reason: "human_request", ai_paused: true });
+});

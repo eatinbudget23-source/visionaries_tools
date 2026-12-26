@@ -68,6 +68,7 @@ function Conversation({ business, id, manager, changed, closed }: { business: st
           <div className="row">
             {c.status !== "human" && <Action run={act("take-over")}>Take over</Action>}
             {(c.ai_paused || c.status === "closed") && <Action run={act("resume")}>Hand back to AI</Action>}
+            {!c.ai_paused && c.status === "waiting" && <Action run={act("resume")}>Mark as handled</Action>}
             {c.status !== "closed" && <Action run={act("close")}>Close</Action>}
             {manager && <Confirm question="Erase this chat and its lead for good?" run={async () => { await api("DELETE", path); closed(); }}>Delete</Confirm>}
           </div>

@@ -66,15 +66,20 @@ export async function recoverJobs(db: Db): Promise<void> {
   });
 }
 
-/** Pauses AI for the conversation and puts it in the staff queue. */
+/** The team should add a fact, but the AI can go on with the rest of the chat, such as collecting contact details. */
+export const MISSING_FACT = "unanswered_question";
+
+/** Tells the team that a chat needs them. The AI then stops answering in it, unless only a fact was missing. */
 export async function openHandover(
   tx: Tx, businessId: string, conversationId: string, reason: string, details = "", orderNumber = "",
 ): Promise<void> {
   await tx`
     insert into studio.handovers (business_id, conversation_id, reason, details, order_number)
     values (${businessId}, ${conversationId}, ${reason}, ${details.slice(0, 500)}, ${orderNumber})
-    on conflict (conversation_id) where status <> 'resolved' do nothing`;
+    on conflict (conversation_id) where status <> 'resolved' do update
+      set reason = excluded.reason, details = excluded.details, order_number = excluded.order_number
+      where handovers.reason = ${MISSING_FACT}`;
   await tx`
-    update studio.conversations set ai_paused = true, status = case when status = 'human' then status else 'waiting' end
+    update studio.conversations set ai_paused = ai_paused or ${reason !== MISSING_FACT}, status = case when status = 'human' then status else 'waiting' end
     where id = ${conversationId}`;
 }
