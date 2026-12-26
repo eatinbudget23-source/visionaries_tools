@@ -1,0 +1,40 @@
+# Publishes the dashboard, demo page and widget to GitHub Pages.
+# Needs Settings, Pages, Source set to "GitHub Actions" once.
+name: Dashboard
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["dashboard/**", "package-lock.json", ".github/workflows/dashboard.yml"]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: dashboard
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+        env:
+          # Both values are public by design. Studio data needs a staff sign-in.
+          VITE_SUPABASE_URL: https://paxbmkdxjzbodcopsdkp.supabase.co
+          VITE_SUPABASE_KEY: sb_publishable_dJNCcLwOdSKJSpiab2O_cg_1MRbvMi_
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dashboard/dist
+      - id: pages
+        uses: actions/deploy-pages@v5

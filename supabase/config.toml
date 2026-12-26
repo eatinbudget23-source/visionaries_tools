@@ -1,0 +1,6 @@
+project_id = "visionaries-tools"
+
+[functions.studio]
+# The function checks sign-in, webhook signatures and chat sessions itself.
+verify_jwt = false
+import_map = "./functions/studio/deno.json"

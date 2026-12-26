@@ -1,0 +1,111 @@
+import "@fontsource-variable/hanken-grotesk/wght.css";
+import "@fontsource/noto-nastaliq-urdu/arabic-400.css";
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { api, ApiError, getToken, type Overview, signIn, signOut, type Staff, useApi } from "./api.ts";
+import { Agent, NewAgent } from "./pages/Agent.tsx";
+import { Home } from "./pages/Home.tsx";
+import { Inbox } from "./pages/Inbox.tsx";
+import { Integrations } from "./pages/Integrations.tsx";
+import { Knowledge } from "./pages/Knowledge.tsx";
+import { Leads } from "./pages/Leads.tsx";
+import { Share } from "./pages/Share.tsx";
+import { Usage } from "./pages/Usage.tsx";
+import "./style.css";
+import { Field, Form, Loading } from "./ui.tsx";
+
+export interface PageProps {
+  business: string;
+  admin: boolean;
+  refresh: () => void;
+}
+
+const PAGES = {
+  inbox: ["Inbox", Inbox], leads: ["Leads", Leads], knowledge: ["Knowledge", Knowledge], share: ["Demo and website chat", Share],
+  usage: ["Usage and cost", Usage], agent: ["Agent settings", Agent], integrations: ["WhatsApp", Integrations],
+} as const;
+const ADMIN_ONLY = ["integrations"];
+
+function useRoute(): string[] {
+  const read = () => location.hash.slice(2).split("/").filter(Boolean);
+  const [route, setRoute] = useState(read);
+  useEffect(() => {
+    const update = () => setRoute(read());
+    addEventListener("hashchange", update);
+    return () => removeEventListener("hashchange", update);
+  }, []);
+  return route;
+}
+
+function App({ staff, leave }: { staff: Staff; leave: () => void }) {
+  const [first, second] = useRoute();
+  const { data, error, reload } = useApi<Overview>("/overview", 20_000);
+  const admin = staff.role === "admin";
+  const businesses = data?.businesses ?? [];
+  const business = businesses.find((b) => b.id === first);
+  const page = business && second && second in PAGES ? (second as keyof typeof PAGES) : "inbox";
+  const View = PAGES[page][1];
+  const waiting = businesses.reduce((sum, b) => sum + b.waiting, 0);
+  useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ""}Visionaries AI Studio`; }, [waiting]);
+
+  return (
+    <div className="app">
+      <nav className="side" aria-label="Main">
+        <div className="brand">Visionaries AI Studio</div>
+        <a href="#/" aria-current={!first ? "page" : undefined}>Overview {waiting > 0 && <span className="count" title="Waiting for a person">{waiting}</span>}</a>
+        <label>Agent
+          <select value={business?.id ?? ""} onChange={(e) => { location.hash = e.target.value ? `/${e.target.value}/${page}` : "/"; }}>
+            <option value="">Choose an agent</option>
+            {businesses.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </label>
+        {business && Object.entries(PAGES).filter(([key]) => admin || !ADMIN_ONLY.includes(key)).map(([key, [label]]) => (
+          <a key={key} href={`#/${business.id}/${key}`} aria-current={page === key ? "page" : undefined}>
+            {label}{key === "inbox" && business.waiting > 0 && <span className="count">{business.waiting}</span>}
+          </a>
+        ))}
+        <div className="foot">{staff.email}<br /><button onClick={async () => { await signOut(); leave(); }}>Sign out</button></div>
+      </nav>
+      {!data ? <main className="page"><Loading error={error} /></main>
+        : first === "new" && admin ? <NewAgent done={async (id) => { await reload(); location.hash = `/${id}/agent`; }} />
+        : business ? <View key={`${business.id}-${page}`} business={business.id} admin={admin} refresh={reload} />
+        : <Home overview={data} admin={admin} />}
+    </div>
+  );
+}
+
+function Login({ enter, problem }: { enter: () => Promise<void>; problem: string }) {
+  return (
+    <div className="login">
+      <div className="sheet">
+        <h1>Visionaries AI Studio</h1>
+        {problem && <p className="notice bad" role="alert">{problem}</p>}
+        <Form label="Sign in" submit={async ({ email, password }) => { await signIn(email, password); await enter(); }}>
+          <Field label="Email"><input name="email" type="email" autoComplete="username" required /></Field>
+          <Field label="Password"><input name="password" type="password" autoComplete="current-password" required /></Field>
+        </Form>
+      </div>
+    </div>
+  );
+}
+
+function Root() {
+  const [staff, setStaff] = useState<Staff | null | undefined>(undefined);
+  const [problem, setProblem] = useState("");
+  const enter = async () => {
+    setProblem("");
+    if (!(await getToken())) return setStaff(null);
+    try {
+      setStaff(await api<Staff>("GET", "/me"));
+    } catch (error) {
+      if (error instanceof ApiError && [401, 403].includes(error.status)) await signOut();
+      setProblem((error as Error).message);
+      setStaff(null);
+    }
+  };
+  useEffect(() => void enter(), []);
+  if (staff === undefined) return null;
+  return staff ? <App staff={staff} leave={() => setStaff(null)} /> : <Login enter={enter} problem={problem} />;
+}
+
+createRoot(document.getElementById("root")!).render(<Root />);

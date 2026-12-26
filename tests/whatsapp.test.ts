@@ -1,0 +1,149 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { draft, studio, text, whatsapp } from "./setup.ts";
+
+let s: Awaited<ReturnType<typeof studio>>;
+let eib: string;
+const EIB = "10000001", VIS = "20000002";
+beforeAll(async () => { s = await studio("t_whatsapp"); eib = await s.connect(s.eib, EIB); await s.connect(s.visionaries, VIS); });
+afterAll(() => s.stop());
+beforeEach(() => { Object.assign(s.state, { drafts: [draft()], aiCalls: [], sent: [], sendReplies: [] }); });
+let n = 0;
+const id = () => `wamid.in.${++n}`;
+const person = () => `92300${1000000 + ++n}`;
+const status = async (body: string) => (await s.sql`select status from studio.messages where body = ${body} order by seq desc limit 1`)[0]?.status;
+
+test("webhook address check", async () => {
+  const path = (token: string) => `/webhook/${eib}?hub.mode=subscribe&hub.challenge=42&hub.verify_token=${token}`;
+  expect(await s.call("GET", path("verify-me"))).toMatchObject({ status: 200, data: 42 });
+  expect((await s.call("GET", path("wrong"))).status).toBe(403);
+  expect((await s.call("GET", "/webhook/nope")).status).toBe(404);
+});
+
+test("a call that Meta did not sign is refused", async () => {
+  const payload = whatsapp(EIB, text(id(), "fake"));
+  expect((await s.incoming(eib, payload, "wrong-secret")).status).toBe(403);
+  expect((await s.call("POST", `/webhook/${eib}`, payload)).status).toBe(403);
+  expect(await status("fake")).toBeUndefined();
+});
+
+test("a message is answered once, even when Meta delivers it three times at the same moment", async () => {
+  const payload = whatsapp(EIB, text(id(), "hi"));
+  const codes = await Promise.all([1, 2, 3].map(() => s.incoming(eib, payload)));
+  expect(codes.map((c) => c.status)).toEqual([200, 200, 200]);
+  await s.settle();
+  await s.incoming(eib, payload); await s.settle();
+  expect(s.state.sent).toHaveLength(1);
+  expect(s.state.sent[0]).toMatchObject({
+    url: `https://graph.facebook.com/v26.0/${EIB}/messages`, headers: { authorization: `Bearer token-${EIB}` },
+    body: { to: "923001234567", text: { body: "Hello! How can I help?" } },
+  });
+});
+
+test("messages sent together get one reply", async () => {
+  const from = person();
+  await s.incoming(eib, whatsapp(EIB, text(id(), "hello", from)));
+  await s.incoming(eib, whatsapp(EIB, text(id(), "minimum order?", from)));
+  await s.settle();
+  expect(s.state.sent).toHaveLength(1);
+});
+
+test("delivery updates move forward only", async () => {
+  s.state.drafts = [draft({ reply: "status test" })];
+  s.state.sendReplies = [Response.json({ messages: [{ id: "wamid.status" }] })];
+  await s.incoming(eib, whatsapp(EIB, text(id(), "x", person()))); await s.settle();
+  const update = (st: string) => s.incoming(eib, whatsapp(EIB, { statuses: [{ id: "wamid.status", status: st }] }));
+  expect(await status("status test")).toBe("sent");
+  await update("read"); await update("delivered");
+  expect(await status("status test")).toBe("read");
+});
+
+test("a busy provider is retried with the same reply, without paying for AI again", async () => {
+  s.state.drafts = [draft({ reply: "retry test" })];
+  s.state.sendReplies = [Response.json({ error: { message: "slow down" } }, { status: 429 })];
+  await s.incoming(eib, whatsapp(EIB, text(id(), "x", person()))); await s.settle();
+  expect(await status("retry test")).toBe("sending");
+  await s.sql`update studio.jobs set run_after = now() where status = 'queued'`;
+  await s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
+  expect(await status("retry test")).toBe("sent");
+  expect(s.state.aiCalls).toHaveLength(1);
+});
+
+test("when nobody knows if a reply arrived, it is not sent twice", async () => {
+  s.state.drafts = [draft({ reply: "timeout test" })];
+  s.state.sendReplies = [new TypeError("network")];
+  await s.incoming(eib, whatsapp(EIB, text(id(), "x", person()))); await s.settle();
+  await s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
+  expect(await status("timeout test")).toBe("unconfirmed");
+  expect(s.state.sent).toHaveLength(1);
+  expect((await s.sql`select reason from studio.handovers order by created_at desc limit 1`)[0].reason).toBe("delivery_problem");
+});
+
+test("a worker that dies while sending leaves the reply to staff", async () => {
+  const from = person();
+  s.state.drafts = [draft({ reply: "crash test" })];
+  await s.incoming(eib, whatsapp(EIB, text(id(), "x", from))); await s.settle();
+  await s.sql`update studio.messages set status = 'sending' where body = 'crash test'`;
+  await s.sql`update studio.jobs set status = 'running', locked_until = now() - interval '1 minute' where id = (select job_id from studio.messages where body = 'crash test')`;
+  s.state.sent = [];
+  await s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
+  expect(await status("crash test")).toBe("unconfirmed");
+  expect(s.state.sent).toHaveLength(0);
+});
+
+test("a number reaches only its own business", async () => {
+  await s.incoming(eib, whatsapp(VIS, text(id(), "misrouted", person()))); // Signed by the other channel's address.
+  expect(await status("misrouted")).toBeUndefined();
+  const shared = await s.connect(s.eib, "30000003", "555"); await s.connect(s.visionaries, "40000004", "555");
+  await s.incoming(shared, whatsapp("40000004", text(id(), "same app", person()))); await s.settle();
+  const [row] = await s.sql`select business_id from studio.messages where body = 'same app'`;
+  expect(row.business_id).toBe(s.visionaries);
+});
+
+test("STOP is respected", async () => {
+  const from = person();
+  await s.incoming(eib, whatsapp(EIB, text(id(), "STOP", from)));
+  await s.incoming(eib, whatsapp(EIB, text(id(), "hello again", from)));
+  await s.settle();
+  expect(s.state.sent).toHaveLength(0);
+});
+
+test("staff can reply on WhatsApp, but only within 24 hours", async () => {
+  await s.incoming(eib, whatsapp(EIB, text(id(), "need a person", person()))); await s.settle();
+  const [c] = await s.sql`select conversation_id as id from studio.messages where body = 'need a person'`;
+  const path = `/businesses/${s.eib}/conversations/${c.id}/reply`;
+  expect((await s.agent("POST", path, { text: "Hi, this is Omar." })).status).toBe(200);
+  expect(s.state.sent.at(-1)!.body.text.body).toBe("Hi, this is Omar.");
+  await s.sql`update studio.conversations set last_customer_at = now() - interval '25 hours' where id = ${c.id}`;
+  expect((await s.agent("POST", path, { text: "late" })).status).toBe(409);
+});
+
+test("pausing a whole business silences the AI", async () => {
+  await s.admin("PATCH", `/businesses/${s.eib}`, { ai_paused: true });
+  await s.incoming(eib, whatsapp(EIB, text(id(), "paused?", person()))); await s.settle();
+  expect(s.state.sent).toHaveLength(0);
+  expect(await status("paused?")).toBe("received");
+  await s.admin("PATCH", `/businesses/${s.eib}`, { ai_paused: false });
+});
+
+test("replies cost nothing until the free allowance is used", async () => {
+  const cost = async () => Number((await s.sql`select cost_usd from studio.usage_events where kind = 'message' order by id desc limit 1`)[0].cost_usd);
+  await s.incoming(eib, whatsapp(EIB, text(id(), "a", person()))); await s.settle();
+  expect(await cost()).toBe(0);
+  await s.sql`update studio.messaging_rates set free_per_month = 0`;
+  await s.incoming(eib, whatsapp(EIB, text(id(), "b", person()))); await s.settle();
+  expect(await cost()).toBe(0.015);
+});
+
+test("360dialog uses its own address, key and webhook token", async () => {
+  const { data } = await s.admin("POST", `/businesses/${s.eib}/channels`, { provider: "dialog360", phone_number_id: "50000005" });
+  const path = `/businesses/${s.eib}/channels/${data.id}`;
+  expect((await s.admin("PATCH", path, { status: "active" })).status).toBe(409);
+  await s.admin("PUT", `${path}/secret`, { kind: "api_key", value: "key-360-abc" });
+  await s.admin("PUT", `${path}/secret`, { kind: "webhook_token", value: "hook-360-abc" });
+  await s.admin("PATCH", path, { status: "active" });
+  const payload = whatsapp("50000005", text(id(), "via 360", person()));
+  expect((await s.call("POST", `/webhook/${data.id}`, payload)).status).toBe(403);
+  expect((await s.call("POST", `/webhook/${data.id}`, payload, { authorization: "Bearer hook-360-abc" })).status).toBe(200);
+  await s.settle();
+  expect(s.state.sent[0]).toMatchObject({ url: "https://waba-v2.360dialog.io/messages", headers: { "d360-api-key": "key-360-abc" } });
+});

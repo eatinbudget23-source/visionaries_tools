@@ -1,0 +1,33 @@
+{
+  "name": "visionaries-ai-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p dashboard",
+    "db": "bash scripts/local-db.sh",
+    "dev": "node --experimental-strip-types scripts/dev-server.ts",
+    "dashboard": "vite dashboard",
+    "build": "vite build dashboard && vite build dashboard --config dashboard/vite.widget.config.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "openai": "^7.82.1",
+    "postgres": "^3.4.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource-variable/hanken-grotesk": "^6.0.0",
+    "@fontsource/noto-nastaliq-urdu": "^6.0.0",
+    "@supabase/supabase-js": "^2.121.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
