@@ -23,6 +23,12 @@ If you see "The studio server cannot be reached", step 5 is missing or has a typ
 
 If the main domain runs WordPress, the subdomain needs its own folder. Do not extract the ZIP into the WordPress folder.
 
+## Inside WordPress instead
+
+Upload `visionaries-ai-studio.zip` under Plugins, Add New, Upload Plugin. "AI Studio" then appears in the admin menu. It has its own sign-in. Step 5 above applies here too, with the WordPress site's address.
+
+The dashboard then shares its address with that WordPress site, so a harmful plugin there could reach a signed-in dashboard. Keep its plugins few and up to date. A separate subdomain is safer once you have outside clients.
+
 ## Updating
 
 Run `npm run release`, then upload and extract the new ZIP over the old files.

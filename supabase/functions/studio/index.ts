@@ -45,7 +45,7 @@ const deps: Deps = {
   background: (work) => EdgeRuntime.waitUntil(work),
   settings: {
     // Several addresses can be separated with commas.
-    dashboardOrigins: (env("DASHBOARD_ORIGIN") || "https://eatinbudget23-source.github.io").split(",").map((o) => o.trim()),
+    dashboardOrigins: (env("DASHBOARD_ORIGIN") || "https://eatinbudget23-source.github.io,https://ai.wevisionaries.com").split(",").map((o) => o.trim()),
     whatsappProduction: env("WHATSAPP_PRODUCTION_ENABLED") === "true",
     platformLimitUsd: Number(env("PLATFORM_MONTHLY_AI_LIMIT_USD") || 10),
     debounceMs: 4000,

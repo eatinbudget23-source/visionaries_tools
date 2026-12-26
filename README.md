@@ -11,7 +11,7 @@ AI assistants for many businesses from one backend. A client can own several age
 | Database | `supabase/migrations` | All tables in the `studio` schema, with row level security for every business |
 | Backend | `supabase/functions/studio` | One Edge Function: WhatsApp webhooks, browser chat, dashboard API and the retry worker |
 | Dashboard | `dashboard` | Dashboard for you and your clients, the public demo page (`demo.html`) and the website widget (`widget.js`) |
-| WordPress plugin | `wordpress` | Visionaries AI Assistant, a thin connection to the website widget |
+| WordPress plugins | `wordpress` | Visionaries AI Assistant, a thin connection to the website widget, and Visionaries AI Studio Dashboard, which opens the dashboard in your own WordPress admin |
 
 How a reply is made: the AI drafts an answer from approved knowledge only. Code then checks the draft for numbers without a source, refund promises, order status claims, unapproved links and the wrong script. A draft that fails twice is not sent. The customer is told that the team will reply, and the conversation goes to staff.
 
@@ -39,7 +39,7 @@ Never commit a secret key.
    supabase functions deploy studio
    ```
 2. **AI key.** In Supabase, open Edge Functions, then Secrets, and add `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or both.
-3. **Dashboard and WordPress plugin.** Run `npm run release`. It writes both ZIP files to `dist`. See [hosting](docs/hosting.md).
+3. **Dashboard and WordPress plugin.** Run `npm run release`. It writes the ZIP files to `dist`. See [hosting](docs/hosting.md).
 4. **First admin.** In Supabase, open Authentication, turn off new sign-ups and add a user. Then run this in the SQL editor:
    ```sql
    insert into studio.staff (email, role) values ('<that email, lowercase>', 'admin');
@@ -49,7 +49,7 @@ Never commit a secret key.
 
 | Setting in Supabase secrets | Default | Meaning |
 |---|---|---|
-| `DASHBOARD_ORIGIN` | `https://eatinbudget23-source.github.io` | Addresses of the dashboard, separated by commas |
+| `DASHBOARD_ORIGIN` | `https://eatinbudget23-source.github.io` and `https://ai.wevisionaries.com` | Addresses of the dashboard, separated by commas |
 | `PLATFORM_MONTHLY_AI_LIMIT_USD` | `10` | AI spending ceiling for all agents together |
 | `WHATSAPP_PRODUCTION_ENABLED` | off | `true` allows real WhatsApp numbers |
 | `META_GRAPH_VERSION` | `v26.0` | Meta Graph API version |
