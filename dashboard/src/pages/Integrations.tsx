@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, useApi } from "../api.ts";
 import { API } from "../config.ts";
+import { nearDatabase } from "../region.ts";
 import type { PageProps } from "../main.tsx";
 import { Action, Field, Form, Loading, Page, Tag } from "../ui.tsx";
 
@@ -54,7 +55,7 @@ export function Integrations({ business, admin }: PageProps) {
             <article className="entry" key={c.id}>
               <div className="row"><h2>{c.display_number || c.phone_number_id}</h2><Tag>{PROVIDERS[c.provider]}</Tag>{c.is_test && <Tag>Test number</Tag>}
                 {c.status === "active" ? <Tag tone="good">On</Tag> : <Tag>Off</Tag>}</div>
-              {admin && <><Field label="Webhook address"><input readOnly value={`${API}/webhook/${c.id}`} onFocus={(e) => e.target.select()} /></Field>
+              {admin && <><Field label="Webhook address"><input readOnly value={nearDatabase(`${API}/webhook/${c.id}`)} onFocus={(e) => e.target.select()} /></Field>
               <div className="two">
                 {c.secrets_needed.map((kind) => (
                   <Form key={kind} label={c.secrets_set.includes(kind) ? "Replace" : "Save"} submit={async ({ value }) => {

@@ -29,4 +29,4 @@ Run `npm run release`, then upload and extract the new ZIP over the old files.
 
 ## Another Supabase project
 
-Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_KEY` before `npm run release`. Use this to keep test and production apart.
+Set `VITE_SUPABASE_URL`, `VITE_SUPABASE_KEY` and `VITE_FUNCTION_REGION`, the region of its database, before `npm run release`. Use this to keep test and production apart.

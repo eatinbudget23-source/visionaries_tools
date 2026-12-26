@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API, SUPABASE_KEY, SUPABASE_URL } from "./config.ts";
+import { nearDatabase } from "./region.ts";
 
 const supabase = SUPABASE_KEY ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 const DEV_USER = "studio-dev-user"; // Only the local development server accepts this.
@@ -38,7 +39,7 @@ export class ApiError extends Error {
 // deno-lint-ignore no-explicit-any
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   const token = await getToken();
-  const res = await fetch(`${API}/admin${path}`, {
+  const res = await fetch(nearDatabase(`${API}/admin${path}`), {
     method,
     headers: { "content-type": "application/json", authorization: `Bearer ${token ?? ""}` },
     body: body === undefined ? undefined : JSON.stringify(body),

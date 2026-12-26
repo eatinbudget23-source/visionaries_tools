@@ -1,3 +1,5 @@
+import { nearDatabase } from "./region.ts";
+
 /** The customer-facing chat. The demo page and the website widget both use it. It has no dependencies. */
 export interface ChatOptions {
   api: string;
@@ -98,7 +100,7 @@ export function mountChat(host: HTMLElement, options: ChatOptions): { destroy():
   let ideas: HTMLElement | null = null;
 
   async function request(method: string, path: string, body?: object) {
-    const res = await fetch(`${api}/chat${path}`, {
+    const res = await fetch(nearDatabase(`${api}/chat${path}`), {
       method,
       headers: { "content-type": "application/json", ...(session ? { authorization: `Bearer ${session.session}` } : {}) },
       body: body && JSON.stringify(body),
