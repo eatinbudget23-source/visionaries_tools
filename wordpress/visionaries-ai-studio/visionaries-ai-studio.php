@@ -50,7 +50,7 @@ function visionaries_ai_studio_prepare() {
 		'admin_head',
 		static function () {
 			echo '<style>
-				#wpcontent { padding-left: 0; }
+				.auto-fold #wpcontent, #wpcontent { padding-left: 0; }
 				#wpbody-content { padding-bottom: 0; }
 				#wpfooter, #screen-meta-links { display: none; }
 				.visionaries-ai-studio { display: flex; flex-direction: column; height: calc(100vh - var(--wp-admin--admin-bar--height, 32px)); }
