@@ -6,17 +6,22 @@ import { HttpError, json, readJson } from "../http.ts";
 import { loadSecrets, recordMessageCost, recordSend } from "../engine/channels.ts";
 
 // The API behind the internal dashboard. Every request needs a signed-in user who is on the
-// staff list. Agents work the inbox and leads. Only admins change settings, approve or spend.
+// staff list. Platform admins see everything. Members see only the clients they were added to:
+// an agent works the inbox and leads, a manager also changes the client's own settings.
 
 interface Staff {
   email: string;
-  role: "admin" | "agent";
+  role: "admin" | "member";
 }
+type Level = "agent" | "manager" | "admin";
+const RANK: Record<Level, number> = { agent: 1, manager: 2, admin: 3 };
 
 interface Call {
   req: Request;
   deps: Deps;
   staff: Staff;
+  /** What this person may do for the business in the path. */
+  level: Level;
   /** The business in the path, already checked to be a UUID. */
   business: string;
   id: string;
@@ -41,11 +46,26 @@ const businessFields = z.object({
   ai_model: z.string().max(80),
   ai_effort: z.enum(["low", "medium", "high"]),
   monthly_limit_usd: z.number().min(0).max(1000),
+  retention_days: z.number().int().min(7).max(3650),
 });
-const newBusiness = businessFields.partial().required({ name: true, slug: true, ai_provider: true, ai_model: true });
+const newBusiness = businessFields.partial().required({ name: true, slug: true, ai_provider: true, ai_model: true }).extend({ client_id: z.uuid() });
 const editBusiness = businessFields.partial().extend({ status: z.enum(["active", "inactive"]).optional(), ai_paused: z.boolean().optional() });
+/** What a client's own manager may change. Model, limits and activation stay with the platform. */
+const MANAGER_FIELDS = ["name", "description", "tone", "greeting", "intents", "lead_fields", "links", "retention_days", "ai_paused"];
 
-const topics = ["general", "ordering", "delivery", "payment", "pricing", "cancellation", "refunds", "registration", "commission", "payouts", "support"] as const;
+const email = z.email().max(200).transform((v) => v.toLowerCase());
+const memberFields = z.object({ email, role: z.enum(["manager", "agent"]).nullable() });
+const clientFields = z.object({ name: z.string().trim().min(1).max(120), plan_id: z.string().max(40), status: z.enum(["active", "inactive"]) });
+const planFields = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9-]{1,39}$/, "Use lowercase letters, numbers and dashes"),
+  name: z.string().trim().min(1).max(80),
+  max_agents: z.number().int().min(1).max(1000),
+  monthly_replies: z.number().int().min(0).max(10_000_000),
+  price: z.string().max(80).default(""),
+});
+
+const topics = ["general", "ordering", "delivery", "payment", "pricing", "cancellation", "refunds", "registration", "commission", "payouts", "support",
+  "products", "services", "appointments", "hours", "policies"] as const;
 const newEntry = z.object({
   topic: z.enum(topics),
   title: z.string().trim().min(1).max(200),
@@ -59,6 +79,7 @@ const newChannel = z.object({
   phone_number_id: z.string().regex(/^[0-9]{5,30}$/, "Use the numeric phone number ID"),
   display_number: z.string().max(40).default(""),
   app_id: z.string().regex(/^[0-9]*$/).max(40).default(""),
+  waba_id: z.string().regex(/^[0-9]*$/, "Use the numeric account ID").max(40).default(""),
   is_test: z.boolean().default(true),
 });
 const secret = z.object({
@@ -107,10 +128,10 @@ async function audit(tx: Tx, call: Call, action: string, subject = ""): Promise<
 
 // Overview and businesses -------------------------------------------------------
 
-const overview: Handler = ({ deps }) =>
+const overview: Handler = ({ deps, staff }) =>
   deps.db.system(async (tx) => ({
     businesses: await tx`
-      select b.id, b.name, b.slug, b.status, b.ai_paused, b.ai_provider, b.ai_model, b.monthly_limit_usd::float8,
+      select b.id, b.name, b.slug, c.name as client, b.client_id, ${staff.role === "admin" ? tx`'admin'` : tx`(select m.role from studio.members m where m.client_id = b.client_id and m.email = ${staff.email})`} as level, b.status, b.ai_paused, b.ai_provider, b.ai_model, b.monthly_limit_usd::float8,
         (select count(*)::int from studio.handovers h where h.business_id = b.id and h.status <> 'resolved') as waiting,
         (select count(*)::int from studio.conversations c where c.business_id = b.id and c.last_message_at > now() - interval '7 days') as conversations_7d,
         (select count(*)::int from studio.leads l where l.business_id = b.id and l.status = 'qualified') as qualified_leads,
@@ -118,16 +139,115 @@ const overview: Handler = ({ deps }) =>
         (select count(*)::int from studio.knowledge_entries k where k.business_id = b.id and k.status = 'approved') as approved_knowledge,
         (select coalesce(sum(u.cost_usd), 0)::float8 from studio.usage_events u
           where u.business_id = b.id and u.created_at >= date_trunc('month', now())) as spend_usd
-      from studio.businesses b order by b.status, b.name`,
+      from studio.businesses b join studio.clients c on c.id = b.client_id
+      where ${staff.role === "admin"} or exists (select 1 from studio.members m where m.client_id = b.client_id and m.email = ${staff.email})
+      order by b.status, c.name, b.name`,
+    platform: staff.role === "admin"
+      ? { spend_usd: Number((await tx`select studio.platform_ai_spend() as v`)[0].v), limit_usd: deps.settings.platformLimitUsd }
+      : null,
+  }));
+
+/** Health, errors and the activity log for the whole platform. */
+const system: Handler = ({ deps }) =>
+  deps.db.system(async (tx) => ({
+    checks: {
+      ai_keys: { anthropic: !!deps.ai("anthropic"), openai: !!deps.ai("openai") },
+      whatsapp_production: deps.settings.whatsappProduction,
+      ...(await tx`select
+        (select count(*)::int from studio.jobs where status = 'queued' and run_after < now() - interval '5 minutes') as late_replies,
+        (select count(*)::int from studio.jobs where status = 'failed' and updated_at > now() - interval '24 hours') as failed_replies,
+        (select count(*)::int from studio.messages where status in ('failed', 'unconfirmed') and created_at > now() - interval '24 hours') as undelivered,
+        (select count(*)::int from studio.channels where status = 'active') as active_channels`)[0],
+    },
     errors: await tx`
       select e.id::int, e.source, e.message, e.created_at, b.name as business from studio.error_log e
-      left join studio.businesses b on b.id = e.business_id where e.created_at > now() - interval '7 days' order by e.id desc limit 20`,
-    platform: { spend_usd: Number((await tx`select studio.platform_ai_spend() as v`)[0].v), limit_usd: deps.settings.platformLimitUsd },
+      left join studio.businesses b on b.id = e.business_id where e.created_at > now() - interval '7 days' order by e.id desc limit 50`,
+    activity: await tx`
+      select a.id::int, a.actor, a.action, a.subject, a.created_at, b.name as business from studio.audit_log a
+      left join studio.businesses b on b.id = a.business_id order by a.id desc limit 100`,
   }));
+
+// Clients, plans and people ----------------------------------------------------
+
+const listClients: Handler = ({ deps }) =>
+  deps.db.system(async (tx) => ({
+    clients: await tx`
+      select c.id, c.name, c.plan_id, c.status, c.created_at,
+        (select count(*)::int from studio.businesses b where b.client_id = c.id) as agents,
+        (select count(*)::int from studio.messages m join studio.businesses b on b.id = m.business_id
+          where b.client_id = c.id and m.author = 'ai' and m.created_at >= date_trunc('month', now())) as replies,
+        (select coalesce(json_agg(json_build_object('email', m.email, 'role', m.role) order by m.email), '[]')
+          from studio.members m where m.client_id = c.id) as people
+      from studio.clients c order by c.status, c.name`,
+    plans: await tx`select id, name, max_agents, monthly_replies, price from studio.plans order by monthly_replies, name`,
+  }));
+
+const createClient: Handler = async (call) => {
+  const values = await body(call, clientFields.pick({ name: true, plan_id: true }));
+  return call.deps.db.system(async (tx) => {
+    const [row] = await tx`insert into studio.clients ${tx(values)} returning id`;
+    await audit(tx, call, "client.create", values.name);
+    return row;
+  });
+};
+
+const updateClient: Handler = async (call) => {
+  const values = await body(call, clientFields.partial());
+  return call.deps.db.system(async (tx) => {
+    const row = found((await tx`update studio.clients set ${tx(columns(tx, values))} where id = ${call.id} returning id, name`)[0]);
+    // Switching a client off stops all its agents. Switching it on leaves each agent for you to activate.
+    if (values.status === "inactive") await tx`update studio.businesses set status = 'inactive' where client_id = ${call.id}`;
+    await audit(tx, call, "client.update", `${row.name}: ${Object.keys(values).join(", ")}`);
+    return row;
+  });
+};
+
+const savePlan: Handler = async (call) => {
+  const values = await body(call, planFields);
+  return call.deps.db.system(async (tx) => {
+    const [row] = await tx`insert into studio.plans ${tx(values)}
+      on conflict (id) do update set ${tx(values, "name", "max_agents", "monthly_replies", "price")} returning *`;
+    await audit(tx, call, "plan.save", values.name);
+    return row;
+  });
+};
+
+/** Adds, changes or removes a person. A first password is returned once, only for a new sign-in. */
+async function setMember(call: Call, clientId: string): Promise<{ password: string | null }> {
+  const person = await body(call, memberFields);
+  const manager = call.level !== "admin";
+  await call.deps.db.system(async (tx) => {
+    const [current] = await tx`select role from studio.members where client_id = ${clientId} and email = ${person.email}`;
+    if (manager && (person.role === "manager" || current?.role === "manager")) throw new HttpError(403, "Only the platform admin can add or remove managers");
+    if ((await tx`select 1 from studio.staff where email = ${person.email} and role = 'admin'`).length) throw new HttpError(409, "This person is a platform admin and already sees everything");
+    if (!person.role) {
+      found(current);
+      await tx`delete from studio.members where client_id = ${clientId} and email = ${person.email}`;
+    } else {
+      await tx`insert into studio.staff (email) values (${person.email}) on conflict do nothing`;
+      await tx`insert into studio.members (email, client_id, role) values (${person.email}, ${clientId}, ${person.role})
+        on conflict (email, client_id) do update set role = excluded.role`;
+    }
+    await audit(tx, call, person.role ? "person.set" : "person.remove", `${person.email} ${person.role ?? ""}`.trim());
+  });
+  return { password: person.role ? await call.deps.createLogin(person.email) : null };
+}
+
+const clientOf = async (call: Call) =>
+  (await tenant(call, (tx) => tx<{ client_id: string }[]>`select client_id from studio.businesses`))[0].client_id;
+
+const listTeam: Handler = async (call) => {
+  const client = await clientOf(call);
+  return call.deps.db.system((tx) => tx`select email, role, created_at from studio.members where client_id = ${client} order by role desc, email`);
+};
 
 const createBusiness: Handler = async (call) => {
   const values = await body(call, newBusiness);
   return call.deps.db.system(async (tx) => {
+    const plan = found((await tx`select c.status, p.name, p.max_agents, (select count(*)::int from studio.businesses b where b.client_id = c.id) as used
+      from studio.clients c join studio.plans p on p.id = c.plan_id where c.id = ${values.client_id} for update of c`)[0]);
+    if (plan.status !== "active") throw new HttpError(409, "This client is inactive");
+    if (plan.used >= plan.max_agents) throw new HttpError(409, `The ${plan.name} plan allows ${plan.max_agents} agents`);
     const [row] = await tx`insert into studio.businesses ${tx(columns(tx, values))} returning id`;
     await audit(tx, { ...call, business: row.id }, "business.create", values.name);
     return row;
@@ -139,6 +259,14 @@ const getBusiness: Handler = (call) =>
 
 const updateBusiness: Handler = async (call) => {
   const values = await body(call, editBusiness);
+  if (call.level !== "admin") {
+    const refused = Object.keys(values).find((k) => !MANAGER_FIELDS.includes(k));
+    if (refused) throw new HttpError(403, `Only the platform admin can change this: ${refused.replaceAll("_", " ")}`);
+  }
+  if (values.status === "active") {
+    const [client] = await call.deps.db.system((tx) => tx`select c.status from studio.clients c join studio.businesses b on b.client_id = c.id where b.id = ${call.business}`);
+    if (client?.status === "inactive") throw new HttpError(409, "This client is inactive. Activate the client first.");
+  }
   return tenant(call, async (tx) => {
     const row = found((await tx`update studio.businesses set ${tx(columns(tx, values))} returning id`)[0]);
     await audit(tx, call, "business.update", Object.keys(values).join(", "));
@@ -149,7 +277,7 @@ const updateBusiness: Handler = async (call) => {
 const models: Handler = async ({ deps }) => ({
   models: await deps.db.system((tx) => tx`
     select provider, model, label, input_usd::float8, cached_input_usd::float8, output_usd::float8, verified_on::text, source_url
-    from studio.ai_models where active order by output_usd, provider`),
+    from studio.ai_models where active order by output_usd, provider desc`),
   keys: { anthropic: !!deps.ai("anthropic"), openai: !!deps.ai("openai") },
 });
 
@@ -282,6 +410,15 @@ const staffReply: Handler = async (call) => {
   return { status: "sent" };
 };
 
+/** Erases a customer: the chat, its messages, handovers and leads. */
+const deleteConversation: Handler = (call) =>
+  call.deps.db.system(async (tx) => {
+    const { contact_id } = found((await tx`select contact_id from studio.conversations where id = ${call.id} and business_id = ${call.business}`)[0]);
+    await tx`delete from studio.contacts where id = ${contact_id} and business_id = ${call.business}`;
+    await audit(tx, call, "conversation.delete", call.id);
+    return { ok: true };
+  });
+
 // Leads -------------------------------------------------------------------------------
 
 const listLeads: Handler = (call) =>
@@ -312,8 +449,9 @@ const createChannel: Handler = async (call) => {
 const updateChannel: Handler = async (call) => {
   const { status } = await body(call, z.object({ status: z.enum(["active", "inactive"]) }));
   return tenant(call, async (tx) => {
-    const channel = found((await tx`select provider from studio.channels where id = ${call.id}`)[0]);
+    const channel = found((await tx`select provider, is_test from studio.channels where id = ${call.id}`)[0]);
     if (status === "active") {
+      if (!channel.is_test && !call.deps.settings.whatsappProduction) throw new HttpError(409, "Real WhatsApp numbers are switched off until Meta's approvals are in place. Use a test number.");
       const needed = call.deps.messaging[channel.provider].requiredSecrets;
       const set = (await tx`select kind from studio.channel_secrets where channel_id = ${call.id}`).map((r) => r.kind);
       const missing = needed.filter((kind) => !set.includes(kind));
@@ -334,6 +472,16 @@ const setSecret: Handler = async (call) => {
     await audit(tx, call, "channel.set_secret", kind); // The value itself is never logged or returned.
     return { ok: true };
   });
+};
+
+const checkChannel: Handler = async (call) => {
+  const { channel, secrets } = await tenant(call, async (tx) => {
+    const channel = found((await tx`select provider, phone_number_id from studio.channels where id = ${call.id}`)[0]);
+    return { channel, secrets: await loadSecrets(tx, call.id, call.deps.messaging[channel.provider]) };
+  });
+  const provider = call.deps.messaging[channel.provider];
+  if (!provider.check) return { ok: false, detail: "This provider has no connection check. Send a test message instead." };
+  return provider.check({ phoneNumberId: channel.phone_number_id }, secrets);
 };
 
 // Demo links and widget --------------------------------------------------------------------
@@ -374,22 +522,38 @@ const usage: Handler = (call) =>
       select d::date::text as day, coalesce(sum(u.cost_usd), 0)::float8 as cost_usd
       from generate_series(current_date - 29, current_date, interval '1 day') d
       left join studio.usage_events u on u.created_at >= d and u.created_at < d + interval '1 day' group by d order by d`,
+    chats: (await tx`select
+      (select count(*)::int from studio.conversations where created_at > now() - interval '30 days') as conversations,
+      (select count(*)::int from studio.messages where direction = 'in' and created_at > now() - interval '30 days') as customer_messages,
+      (select count(*)::int from studio.messages where author = 'ai' and created_at > now() - interval '30 days') as ai_replies,
+      (select count(*)::int from studio.handovers where created_at > now() - interval '30 days') as handovers,
+      (select count(*)::int from studio.leads where created_at > now() - interval '30 days') as leads`)[0],
+    reasons: await tx`select reason, count(*)::int as count from studio.handovers where created_at > now() - interval '30 days' group by 1 order by 2 desc`,
+    languages: await tx`select language, count(*)::int as count from studio.conversations where language <> '' and created_at > now() - interval '30 days' group by 1 order by 2 desc`,
     rates: await tx`select provider, usd_per_reply::float8, free_per_month, verified_on::text, source_url, note from studio.messaging_rates order by provider`,
   }));
 
 // Routing ----------------------------------------------------------------------------------------
 
 const B = "/businesses/:business";
-const ROUTES: [method: string, path: string, role: Staff["role"], handler: Handler][] = [
+const ROUTES: [method: string, path: string, level: Level, handler: Handler][] = [
   ["GET", "/me", "agent", async ({ staff }) => staff],
   ["GET", "/overview", "agent", overview],
   ["GET", "/models", "agent", models],
+  ["GET", "/system", "admin", system],
+  ["GET", "/clients", "admin", listClients],
+  ["POST", "/clients", "admin", createClient],
+  ["PATCH", "/clients/:id", "admin", updateClient],
+  ["PUT", "/clients/:id/people", "admin", (call) => setMember(call, call.id)],
+  ["PUT", "/plans", "admin", savePlan],
   ["POST", "/businesses", "admin", createBusiness],
   ["GET", B, "agent", getBusiness],
-  ["PATCH", B, "admin", updateBusiness],
+  ["PATCH", B, "manager", updateBusiness],
+  ["GET", `${B}/team`, "manager", listTeam],
+  ["PUT", `${B}/team`, "manager", async (call) => setMember(call, await clientOf(call))],
   ["GET", `${B}/knowledge`, "agent", listKnowledge],
   ["POST", `${B}/knowledge`, "agent", createKnowledge],
-  ["PATCH", `${B}/knowledge/:id`, "admin", updateKnowledge],
+  ["PATCH", `${B}/knowledge/:id`, "manager", updateKnowledge],
   ["POST", `${B}/knowledge/:id/approve`, "admin", approveKnowledge],
   ["GET", `${B}/conversations`, "agent", listConversations],
   ["GET", `${B}/conversations/:id`, "agent", getConversation],
@@ -397,21 +561,23 @@ const ROUTES: [method: string, path: string, role: Staff["role"], handler: Handl
   ["POST", `${B}/conversations/:id/resume`, "agent", release("open")],
   ["POST", `${B}/conversations/:id/close`, "agent", release("closed")],
   ["POST", `${B}/conversations/:id/reply`, "agent", staffReply],
+  ["DELETE", `${B}/conversations/:id`, "manager", deleteConversation],
   ["GET", `${B}/leads`, "agent", listLeads],
   ["PATCH", `${B}/leads/:id`, "agent", updateLead],
-  ["GET", `${B}/channels`, "admin", listChannels],
+  ["GET", `${B}/channels`, "manager", listChannels],
   ["POST", `${B}/channels`, "admin", createChannel],
   ["PATCH", `${B}/channels/:id`, "admin", updateChannel],
   ["PUT", `${B}/channels/:id/secret`, "admin", setSecret],
+  ["POST", `${B}/channels/:id/check`, "manager", checkChannel],
   ["GET", `${B}/links`, "agent", listLinks],
-  ["POST", `${B}/links`, "admin", createLink],
-  ["PATCH", `${B}/links/:id`, "admin", updateLink],
+  ["POST", `${B}/links`, "manager", createLink],
+  ["PATCH", `${B}/links/:id`, "manager", updateLink],
   ["GET", `${B}/usage`, "agent", usage],
 ];
 const UUID = "([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})";
-const COMPILED = ROUTES.map(([method, path, role, handler]) => {
+const COMPILED = ROUTES.map(([method, path, level, handler]) => {
   const names = [...path.matchAll(/:(\w+)/g)].map((m) => m[1]);
-  return { method, role, handler, names, pattern: new RegExp(`^${path.replace(/:\w+/g, UUID)}$`) };
+  return { method, level, handler, names, pattern: new RegExp(`^${path.replace(/:\w+/g, UUID)}$`) };
 });
 
 async function signIn(req: Request, deps: Deps): Promise<Staff> {
@@ -425,11 +591,23 @@ async function signIn(req: Request, deps: Deps): Promise<Staff> {
   return staff;
 }
 
+/** Admins may do anything. Members get their role at the client that owns the business. */
+async function levelFor(deps: Deps, staff: Staff, business: string | undefined): Promise<Level> {
+  if (staff.role === "admin") return "admin";
+  if (!business) return "agent";
+  const member = await deps.db.system(async (tx) => (await tx<{ role: Level }[]>`
+    select m.role from studio.members m join studio.businesses b on b.client_id = m.client_id
+    where b.id = ${business} and m.email = ${staff.email}`)[0]);
+  // The same answer as for a business that does not exist, so nobody can probe for other clients.
+  return found(member).role;
+}
+
 export async function admin(req: Request, deps: Deps, path: string): Promise<Response> {
   const headers = {
-    "access-control-allow-origin": deps.settings.dashboardOrigin,
+    "access-control-allow-origin": deps.settings.dashboardOrigins.find((o) => o === req.headers.get("origin")) ?? deps.settings.dashboardOrigins[0],
+    vary: "Origin",
     "access-control-allow-headers": "authorization, content-type",
-    "access-control-allow-methods": "GET, POST, PUT, PATCH, OPTIONS",
+    "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "access-control-max-age": "600",
   };
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
@@ -438,9 +616,10 @@ export async function admin(req: Request, deps: Deps, path: string): Promise<Res
     for (const route of COMPILED) {
       const match = route.method === req.method && route.pattern.exec(path);
       if (!match) continue;
-      if (route.role === "admin" && staff.role !== "admin") throw new HttpError(403, "Only an admin can do this");
       const params = Object.fromEntries(route.names.map((name, i) => [name, match[i + 1]]));
-      const call: Call = { req, deps, staff, business: params.business ?? "", id: params.id ?? "", query: new URL(req.url).searchParams };
+      const level = await levelFor(deps, staff, params.business);
+      if (RANK[level] < RANK[route.level]) throw new HttpError(403, `Only ${route.level === "admin" ? "the platform admin" : "a manager"} can do this`);
+      const call: Call = { req, deps, staff, level, business: params.business ?? "", id: params.id ?? "", query: new URL(req.url).searchParams };
       return json(await route.handler(call), 200, headers);
     }
     throw new HttpError(404, "Not found");

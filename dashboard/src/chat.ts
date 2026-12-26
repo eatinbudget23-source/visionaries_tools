@@ -3,6 +3,25 @@ export interface ChatOptions {
   api: string;
   token: string;
   onClose?: () => void;
+  /** Everything below is optional and changes only how the chat looks on one website. */
+  title?: string;
+  welcome?: string;
+  color?: string;
+  logo?: string;
+  suggestions?: string[];
+}
+
+/** Urdu has letters that Arabic does not. */
+export const scriptOf = (text: string) => (/[ٹڈڑںےہھگچپکی]/.test(text) ? "ur" : /[\u0600-\u06ff]/.test(text) ? "ar" : "");
+
+/** Accepts only a plain hex colour, and picks white or dark text that stays readable on it. */
+export function theme(color: string | undefined): { back: string; text: string } {
+  const back = /^#[0-9a-f]{6}$/i.test(color ?? "") ? color! : "#0d5c5a";
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(back.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return { back, text: 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? "#14282b" : "#ffffff" };
 }
 
 interface Message {
@@ -17,27 +36,32 @@ const CSS = `
 :host { all: initial; display: block; height: 100%; }
 * { box-sizing: border-box; }
 .chat { height: 100%; display: flex; flex-direction: column; background: #fbfcfc; color: #14282b; font: 15px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; border-radius: inherit; overflow: hidden; }
-header { background: #0d5c5a; color: #fff; padding: 14px 16px; display: flex; align-items: center; gap: 12px; }
+header { background: var(--brand); color: var(--on-brand); padding: 14px 16px; display: flex; align-items: center; gap: 12px; }
 header div { flex: 1; min-width: 0; }
 h1 { font-size: 16px; line-height: 1.3; font-weight: 650; margin: 0; }
-header p { margin: 0; font-size: 13px; color: #cfe5e3; }
+header p { margin: 0; font-size: 13px; opacity: .85; }
+header img { width: 36px; height: 36px; border-radius: 8px; object-fit: contain; background: #fff; }
+.ideas { display: flex; flex-wrap: wrap; gap: 8px; }
+.ideas button { background: #fff; color: #14282b; border: 1px solid #9db0af; border-radius: 16px; padding: 6px 13px; text-align: start; }
+.ideas button:hover { border-color: var(--brand); }
 button { font: inherit; cursor: pointer; border: 0; }
 button:focus-visible, textarea:focus-visible { outline: 3px solid #f0a81c; outline-offset: 2px; }
-.close { background: none; color: #fff; width: 36px; height: 36px; font-size: 22px; line-height: 1; border-radius: 8px; }
+.close { background: none; color: inherit; width: 36px; height: 36px; font-size: 22px; line-height: 1; border-radius: 8px; }
 .log { flex: 1; overflow-y: auto; padding: 18px 14px; display: flex; flex-direction: column; gap: 10px; }
 .m { max-width: 82%; padding: 9px 13px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .m:lang(ur) { font-family: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", serif; line-height: 2.2; }
 .assistant, .staff { align-self: flex-start; background: #e6eeed; border-bottom-left-radius: 4px; }
 .staff { background: #fdf0d2; }
-.customer { align-self: flex-end; background: #0d5c5a; color: #fff; border-bottom-right-radius: 4px; }
+.customer { align-self: flex-end; background: var(--brand); color: var(--on-brand); border-bottom-right-radius: 4px; }
 .m a { color: #0b4f7a; }
 .note { align-self: center; text-align: center; font-size: 13px; color: #4b6163; max-width: 34ch; }
 form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #d5dfde; background: #fff; }
 textarea { flex: 1; font: inherit; color: inherit; background: #fff; resize: none; height: 44px; max-height: 120px; padding: 10px 12px; border: 1px solid #9db0af; border-radius: 10px; }
-.send { background: #0d5c5a; color: #fff; padding: 0 16px; border-radius: 10px; font-weight: 600; }
-.send:disabled { background: #8aa5a3; cursor: default; }`;
+.send { background: var(--brand); color: var(--on-brand); padding: 0 16px; border-radius: 10px; font-weight: 600; }
+.send:disabled { opacity: .55; cursor: default; }`;
 
-export function mountChat(host: HTMLElement, { api, token, onClose }: ChatOptions): { destroy(): void } {
+export function mountChat(host: HTMLElement, options: ChatOptions): { destroy(): void } {
+  const { api, token, onClose } = options;
   const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...children: Node[]): HTMLElementTagNameMap[K] => {
     const node = document.createElement(tag);
@@ -53,13 +77,16 @@ export function mountChat(host: HTMLElement, { api, token, onClose }: ChatOption
   input.setAttribute("aria-label", "Message");
   const sendButton = el("button", { className: "send", type: "submit", textContent: "Send", disabled: true });
   const form = el("form", {}, input, sendButton);
-  const header = el("header", {}, el("div", {}, title, subtitle));
+  const header = el("header");
+  if (options.logo?.startsWith("https://")) header.append(el("img", { src: options.logo, alt: "" }));
+  header.append(el("div", {}, title, subtitle));
   if (onClose) {
     const close = el("button", { className: "close", type: "button", textContent: "×", onclick: onClose });
     close.setAttribute("aria-label", "Close chat");
     header.append(close);
   }
-  root.replaceChildren(el("style", { textContent: CSS }), el("div", { className: "chat" }, header, log, form));
+  const { back, text: onBrand } = theme(options.color);
+  root.replaceChildren(el("style", { textContent: `${CSS}\n.chat { --brand: ${back}; --on-brand: ${onBrand}; }` }), el("div", { className: "chat" }, header, log, form));
 
   const key = `visionaries-chat:${token}`;
   let session = read(key);
@@ -68,6 +95,7 @@ export function mountChat(host: HTMLElement, { api, token, onClose }: ChatOption
   let timer = 0;
   let note: HTMLElement | null = null;
   const pending = new Set<HTMLElement>();
+  let ideas: HTMLElement | null = null;
 
   async function request(method: string, path: string, body?: object) {
     const res = await fetch(`${api}/chat${path}`, {
@@ -89,7 +117,7 @@ export function mountChat(host: HTMLElement, { api, token, onClose }: ChatOption
 
   function add(author: Message["author"], body: string): HTMLElement {
     const node = el("div", { className: `m ${author}`, dir: "auto" });
-    if (/[\u0600-\u06ff]/.test(body)) node.lang = "ur";
+    node.lang = scriptOf(body);
     if (author === "customer") node.textContent = body;
     else {
       for (const part of body.split(/(https:\/\/[^\s<>"'،۔]*[^\s<>"'،۔.,!?)])/)) {
@@ -144,6 +172,7 @@ export function mountChat(host: HTMLElement, { api, token, onClose }: ChatOption
 
   async function submit(): Promise<void> {
     const text = input.value.trim();
+    if (text && !busy) ideas?.remove();
     if (!text || busy) return;
     busy = sendButton.disabled = true;
     input.value = "";
@@ -182,11 +211,18 @@ export function mountChat(host: HTMLElement, { api, token, onClose }: ChatOption
       let earlier = null;
       if (session) earlier = await request("GET", "/messages").catch(() => null);
       if (!earlier) await start();
-      title.textContent = session!.name;
+      title.textContent = options.title || session!.name;
       document.dispatchEvent(new CustomEvent("visionaries-chat-ready", { detail: session!.name }));
       subtitle.textContent = "AI assistant";
-      add("assistant", session!.greeting);
+      add("assistant", options.welcome || session!.greeting);
       if (earlier) show(earlier);
+      const questions = (options.suggestions ?? []).filter(Boolean).slice(0, 6);
+      if (questions.length && !earlier?.messages.length) {
+        ideas = el("div", { className: "ideas" }, ...questions.map((q) => el("button", {
+          type: "button", textContent: q, dir: "auto", onclick: () => { input.value = q; void submit(); },
+        })));
+        log.append(ideas);
+      }
       sendButton.disabled = false;
       timer = window.setTimeout(poll, POLL_MS);
     } catch (error) {

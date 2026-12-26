@@ -16,6 +16,12 @@ export async function signIn(email: string, password: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
+export async function changePassword(password: string): Promise<void> {
+  if (!supabase) throw new Error("The local test server has no passwords.");
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) throw new Error(error.message);
+}
+
 export async function signOut(): Promise<void> {
   if (supabase) await supabase.auth.signOut();
   else sessionStorage.removeItem(DEV_USER);
@@ -78,18 +84,19 @@ export interface Business {
   intents: { key: string; description: string }[];
   lead_fields: { key: string; label: string; required: boolean }[];
   links: { label: string; url: string }[];
-  ai_provider: string; ai_model: string; ai_effort: string; monthly_limit_usd: number;
+  ai_provider: string; ai_model: string; ai_effort: string; monthly_limit_usd: number; retention_days: number;
 }
 export interface Summary extends Pick<Business, "id" | "name" | "slug" | "status" | "ai_paused" | "ai_provider" | "ai_model" | "monthly_limit_usd"> {
+  client: string; client_id: string; level: "admin" | "manager" | "agent";
   waiting: number; conversations_7d: number; qualified_leads: number; pending_knowledge: number; approved_knowledge: number; spend_usd: number;
 }
 export interface Overview {
   businesses: Summary[];
-  errors: { id: number; source: string; message: string; created_at: string; business: string | null }[];
-  platform: { spend_usd: number; limit_usd: number };
+  /** Only for platform admins. */
+  platform: { spend_usd: number; limit_usd: number } | null;
 }
 export interface Models {
   models: { provider: string; model: string; label: string; input_usd: number; output_usd: number; verified_on: string; source_url: string }[];
   keys: Record<string, boolean>;
 }
-export interface Staff { email: string; role: "admin" | "agent" }
+export interface Staff { email: string; role: "admin" | "member" }

@@ -68,7 +68,7 @@ export async function studio(name: string) {
   };
   let sends = 0; // Counted apart from `sent`, which tests reset, because WhatsApp IDs never repeat.
   const fetcher = (async (to: string, init: RequestInit) => {
-    state.sent.push({ url: String(to), headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) });
+    state.sent.push({ url: String(to), headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body ?? "null")) });
     const next = state.sendReplies.shift();
     if (next instanceof Error) throw next;
     return next ?? Response.json({ messages: [{ id: `wamid.out.${++sends}` }] });
@@ -80,10 +80,12 @@ export async function studio(name: string) {
     messaging: { meta: metaProvider("v26.0", fetcher), dialog360: dialog360Provider(fetcher) },
     verifyUser: async (token) => (token.includes("@") ? { id: uuidFor(token), email: token } : null),
     background: (work) => void background.push(work),
-    settings: { dashboardOrigin: DASHBOARD, platformLimitUsd: 100, debounceMs: 0 },
+    createLogin: async (email) => (email.startsWith("existing") ? null : "first-password"),
+    settings: { dashboardOrigins: [DASHBOARD], whatsappProduction: false, platformLimitUsd: 100, debounceMs: 0 },
   };
   await sql`update studio.worker set secret = 'worker-secret'`;
-  await sql`insert into studio.staff (email, role) values ('admin@test.example', 'admin'), ('agent@test.example', 'agent')`;
+  await sql`insert into studio.staff (email, role) values ('admin@test.example', 'admin'), ('agent@test.example', 'member')`;
+  await sql`insert into studio.members (email, client_id, role) select 'agent@test.example', id, 'agent' from studio.clients`;
   const businesses = Object.fromEntries((await sql`select slug, id from studio.businesses`).map((r) => [r.slug, r.id as string]));
 
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {

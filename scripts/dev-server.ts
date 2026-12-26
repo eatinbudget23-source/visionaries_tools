@@ -13,7 +13,8 @@ import { draft, freshDatabase } from "../tests/setup.ts";
 
 const url = process.env.DATABASE_URL ?? (await freshDatabase("studio_dev"));
 const db = connect(url);
-await db.system((tx) => tx`insert into studio.staff (email, role) values ('admin@local.test', 'admin'), ('agent@local.test', 'agent') on conflict do nothing`);
+await db.system((tx) => tx`insert into studio.staff (email, role) values ('admin@local.test', 'admin'), ('client@local.test', 'member') on conflict do nothing`);
+await db.system((tx) => tx`insert into studio.members (email, client_id, role) select 'client@local.test', id, 'manager' from studio.clients where name = 'Eat in Budget' on conflict do nothing`);
 
 const scripted: AiProvider = {
   generate: async ({ messages }) => {
@@ -39,8 +40,9 @@ const deps: Deps = {
     import("../supabase/functions/studio/messaging/dialog360.ts").then((m) => ["dialog360", m.dialog360Provider()]),
   ])),
   verifyUser: async (email) => ({ id: createHash("md5").update(email).digest("hex").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"), email }),
+  createLogin: async () => "local-only",
   background: (work) => void work,
-  settings: { dashboardOrigin: process.env.DASHBOARD_ORIGIN ?? "http://localhost:5173", platformLimitUsd: 10, debounceMs: 1000 },
+  settings: { dashboardOrigins: [process.env.DASHBOARD_ORIGIN ?? "http://localhost:5173"], whatsappProduction: false, platformLimitUsd: 10, debounceMs: 1000 },
 };
 
 createServer(async (req, res) => {

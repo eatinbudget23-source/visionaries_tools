@@ -23,11 +23,11 @@ export interface Entry {
 }
 
 export const REQUEST_TYPES = [
-  "general", "order_status", "cancellation", "refund", "complaint", "human_request", "seller_registration", "seller_support",
+  "general", "order_status", "cancellation", "refund", "complaint", "human_request", "seller_registration", "seller_support", "sales", "appointment",
 ] as const;
 
 export interface Draft {
-  language: "en" | "ur" | "roman_ur" | "other";
+  language: "en" | "ar" | "ur" | "roman_ur" | "other";
   request_type: (typeof REQUEST_TYPES)[number];
   intent: string;
   used_entries: string[];
@@ -42,7 +42,7 @@ export interface Draft {
 
 const text = { type: "string" };
 const properties = {
-  language: { type: "string", enum: ["en", "ur", "roman_ur", "other"] },
+  language: { type: "string", enum: ["en", "ar", "ur", "roman_ur", "other"] },
   request_type: { type: "string", enum: [...REQUEST_TYPES] },
   intent: text,
   used_entries: { type: "array", items: text },
@@ -86,7 +86,7 @@ ${business.description}
 Tone: ${business.tone}
 
 # Language
-Reply in the style of the customer's latest message: English for English, Urdu script for Urdu script, and Roman Urdu (Urdu in Latin letters) for Roman Urdu. Set "language" to en, ur, roman_ur or other.
+Reply in the style of the customer's latest message: English for English, Arabic for Arabic, Urdu script for Urdu script, and Roman Urdu (Urdu in Latin letters) for Roman Urdu. Arabic and Urdu share a script, so look at the words. Set "language" to en, ar, ur, roman_ur or other.
 
 # Facts
 The approved knowledge below is the only source of facts about ${business.name}.
@@ -99,14 +99,16 @@ The approved knowledge below is the only source of facts about ${business.name}.
 # Requests
 Set "request_type" to the closest match and "intent" to one of the intent keys.
 - order_status, cancellation, refund, complaint: ask for the order number if you do not have it yet. Once you have it, say that the team will check, and set "handover" to true.
+- sales: someone interested in a product or service. Answer from the knowledge and collect the details under Leads.
+- appointment: ask for the preferred day and time and a phone number. Then say that the team will confirm, and set "handover" to true. You cannot see a calendar, so never say that a booking, demo or meeting is confirmed.
 - human_request: the customer wants a person. Set "handover" to true.
 - Put an order number the customer gave in "order_number", otherwise leave it empty.
 - Use general for everything else, including greetings.
 
 # Leads
-When someone wants to sell or register, set "lead_kind" to seller and collect these details naturally, one or two per message:
+When someone wants to sell through the business, buy a service, book a demo or be contacted, collect these details naturally, one or two per message, as far as they fit:
 ${leadFields.join("\n") || "- (none configured)"}
-Put only details the customer actually gave in "lead_fields", using these keys. Use customer for a buyer who asks to be contacted. Otherwise use none.
+Put only details the customer actually gave in "lead_fields", using these keys. Set "lead_kind" to seller for someone who wants to sell or register as a seller, and to customer for any other lead. Use none for ordinary questions and support.
 
 # Style
 Keep replies short, usually under 60 words. Use plain text with no markdown. Do not repeat a greeting already given.

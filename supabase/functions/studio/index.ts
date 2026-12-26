@@ -2,6 +2,7 @@ import { anthropicProvider } from "./ai/anthropic.ts";
 import { openaiProvider } from "./ai/openai.ts";
 import type { AiProvider } from "./ai/types.ts";
 import { handle } from "./app.ts";
+import { randomToken } from "./crypto.ts";
 import { connect } from "./db.ts";
 import { type Deps, logError } from "./deps.ts";
 import { dialog360Provider } from "./messaging/dialog360.ts";
@@ -28,9 +29,24 @@ const deps: Deps = {
     const user = await res.json();
     return user.id && user.email && user.email_confirmed_at ? { id: user.id, email: user.email } : null;
   },
+  async createLogin(email) {
+    const password = randomToken(12);
+    const key = env("SUPABASE_SERVICE_ROLE_KEY");
+    const res = await fetch(`${env("SUPABASE_URL")}/auth/v1/admin/users`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}`, apikey: key },
+      body: JSON.stringify({ email, password, email_confirm: true }),
+    });
+    if (res.ok) return password;
+    const problem = await res.json().catch(() => ({}));
+    if (problem.error_code === "email_exists") return null;
+    throw new Error(`Could not create the sign-in: HTTP ${res.status} ${problem.error_code ?? ""}`);
+  },
   background: (work) => EdgeRuntime.waitUntil(work),
   settings: {
-    dashboardOrigin: env("DASHBOARD_ORIGIN") || "https://eatinbudget23-source.github.io",
+    // Several addresses can be separated with commas.
+    dashboardOrigins: (env("DASHBOARD_ORIGIN") || "https://eatinbudget23-source.github.io").split(",").map((o) => o.trim()),
+    whatsappProduction: env("WHATSAPP_PRODUCTION_ENABLED") === "true",
     platformLimitUsd: Number(env("PLATFORM_MONTHLY_AI_LIMIT_USD") || 10),
     debounceMs: 4000,
   },

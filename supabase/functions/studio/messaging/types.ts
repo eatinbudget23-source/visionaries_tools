@@ -7,6 +7,8 @@ export interface MessagingProvider {
   /** Proves that a webhook call really came from the provider. */
   authenticate(headers: Headers, rawBody: Uint8Array, secrets: Secrets): Promise<boolean>;
   parse(payload: unknown): WebhookBatch[];
+  /** Asks the provider about the number, to prove that the saved credentials work. Sends nothing. */
+  check?(channel: { phoneNumberId: string }, secrets: Secrets): Promise<{ ok: boolean; detail: string }>;
   sendText(channel: { phoneNumberId: string }, to: string, body: string, secrets: Secrets): Promise<SendResult>;
 }
 

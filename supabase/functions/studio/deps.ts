@@ -10,6 +10,8 @@ export interface Deps {
   messaging: Record<string, MessagingProvider>;
   /** Resolves a Supabase Auth access token to a user with a confirmed email. */
   verifyUser(token: string): Promise<{ id: string; email: string } | null>;
+  /** Creates a sign-in and returns its first password, or null if the email already has one. */
+  createLogin(email: string): Promise<string | null>;
   /** Lets work go on after the response has been sent. */
   background(work: Promise<unknown>): void;
   settings: Settings;
@@ -17,7 +19,9 @@ export interface Deps {
 
 export interface Settings {
   /** Where the dashboard and demo pages are hosted, without a trailing slash. */
-  dashboardOrigin: string;
+  dashboardOrigins: string[];
+  /** Real WhatsApp numbers stay off until this is true. Test numbers always work. */
+  whatsappProduction: boolean;
   /** Ceiling on AI spend across all businesses in a month. */
   platformLimitUsd: number;
   /** How long to wait for more messages before answering on WhatsApp. */

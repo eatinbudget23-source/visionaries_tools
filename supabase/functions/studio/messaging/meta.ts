@@ -21,6 +21,18 @@ export function metaProvider(graphVersion = "v26.0", fetcher: typeof fetch = fet
 
     parse: parseCloudApi,
 
+    async check(channel, secrets) {
+      const res = await fetcher(`https://graph.facebook.com/${graphVersion}/${channel.phoneNumberId}?fields=display_phone_number,verified_name`, {
+        headers: { authorization: `Bearer ${secrets.access_token ?? ""}` },
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => null);
+      if (!res) return { ok: false, detail: "Meta did not answer. Please try again." };
+      const data = await res.json().catch(() => ({}));
+      return res.ok
+        ? { ok: true, detail: `Connected to ${data.display_phone_number ?? "the number"}, ${data.verified_name ?? "no display name yet"}` }
+        : { ok: false, detail: `Meta refused: ${String(data.error?.message ?? `HTTP ${res.status}`).slice(0, 300)}` };
+    },
+
     sendText: (channel, to, body, secrets) =>
       postText(
         fetcher,

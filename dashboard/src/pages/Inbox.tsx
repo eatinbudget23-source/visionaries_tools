@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, useApi } from "../api.ts";
 import type { PageProps } from "../main.tsx";
-import { Action, isUrdu, Loading, Page, Tag, when, words } from "../ui.tsx";
+import { Action, Confirm, scriptClass, Loading, Page, Tag, when, words } from "../ui.tsx";
 
 interface Row {
   id: string; status: string; ai_paused: boolean; name: string; phone: string; source: string; preview: string | null;
@@ -16,7 +16,7 @@ interface Talk {
 const SOURCES: Record<string, string> = { meta: "WhatsApp", dialog360: "WhatsApp", demo: "Demo link", widget: "Website chat" };
 const who = (row: Row) => row.name || (row.phone ? `+${row.phone}` : "Visitor");
 
-export function Inbox({ business, refresh }: PageProps) {
+export function Inbox({ business, manager, refresh }: PageProps) {
   const [waiting, setWaiting] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const list = useApi<Row[]>(`/businesses/${business}/conversations${waiting ? "?filter=waiting" : ""}`, 8000);
@@ -35,7 +35,7 @@ export function Inbox({ business, refresh }: PageProps) {
               </button>
             ))}
           </div>
-          {open ? <Conversation key={open} business={business} id={open} changed={changed} /> : <p className="pad muted">Choose a chat to read it.</p>}
+          {open ? <Conversation key={open} business={business} id={open} manager={manager} changed={changed} closed={() => { setOpen(null); changed(); }} /> : <p className="pad muted">Choose a chat to read it.</p>}
         </div>
       )}
     </Page>
@@ -49,7 +49,7 @@ function State({ row }: { row: Row }) {
   return row.ai_paused ? <Tag tone="wait">AI paused</Tag> : <Tag tone="good">AI answering</Tag>;
 }
 
-function Conversation({ business, id, changed }: { business: string; id: string; changed: () => void }) {
+function Conversation({ business, id, manager, changed, closed }: { business: string; id: string; manager: boolean; changed: () => void; closed: () => void }) {
   const path = `/businesses/${business}/conversations/${id}`;
   const { data, error, reload } = useApi<Talk>(path, 5000);
   const [text, setText] = useState("");
@@ -69,6 +69,7 @@ function Conversation({ business, id, changed }: { business: string; id: string;
             {c.status !== "human" && <Action run={act("take-over")}>Take over</Action>}
             {(c.ai_paused || c.status === "closed") && <Action run={act("resume")}>Hand back to AI</Action>}
             {c.status !== "closed" && <Action run={act("close")}>Close</Action>}
+            {manager && <Confirm question="Erase this chat and its lead for good?" run={async () => { await api("DELETE", path); closed(); }}>Delete</Confirm>}
           </div>
         </div>
         {live && <p className="notice"><b>{words(live.reason)}.</b> {live.details}{live.handled_by && ` Taken by ${live.handled_by}.`}</p>}
@@ -76,7 +77,7 @@ function Conversation({ business, id, changed }: { business: string; id: string;
       <div className="talk-log" ref={log}>
         {messages.map((m) => (
           <div key={m.id} className={`bubble ${m.direction} ${m.author}`}>
-            <div className={`words ${isUrdu(m.body) ? "urdu" : ""}`} dir="auto">{m.body}</div>
+            <div className={`words ${scriptClass(m.body)}`} dir="auto">{m.body}</div>
             <small>
               {m.author === "customer" ? "" : m.author === "staff" ? `${m.staff_email}, ` : m.author === "ai" ? "AI, " : "Automatic, "}{when(m.created_at)}
               {m.knowledge.length > 0 && `, from: ${m.knowledge.join(", ")}`}

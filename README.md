@@ -4,13 +4,14 @@ A collection of tools for the Visionaries project.
 
 ## Visionaries AI Studio
 
-AI assistants for several businesses from one backend. Each business has its own agent, approved knowledge, inbox, leads, WhatsApp numbers and spending limit. Eat in Budget is the first agent and Visionaries is the second.
+AI assistants for many businesses from one backend. A client can own several agents. Each agent has its own approved knowledge, inbox, leads, website chat, WhatsApp numbers and spending limit. Clients sign in and see only their own agents. Eat in Budget and Visionaries are the first two.
 
 | Part | Where | What it does |
 |---|---|---|
 | Database | `supabase/migrations` | All tables in the `studio` schema, with row level security for every business |
 | Backend | `supabase/functions/studio` | One Edge Function: WhatsApp webhooks, browser chat, dashboard API and the retry worker |
-| Dashboard | `dashboard` | Staff dashboard, the public demo page (`demo.html`) and the website widget (`widget.js`) |
+| Dashboard | `dashboard` | Dashboard for you and your clients, the public demo page (`demo.html`) and the website widget (`widget.js`) |
+| WordPress plugin | `wordpress` | Visionaries AI Assistant, a thin connection to the website widget |
 
 How a reply is made: the AI drafts an answer from approved knowledge only. Code then checks the draft for numbers without a source, refund promises, order status claims, unapproved links and the wrong script. A draft that fails twice is not sent. The customer is told that the team will reply, and the conversation goes to staff.
 
@@ -22,14 +23,14 @@ You need Node 22 and Postgres.
 npm install
 npm run db          # throwaway Postgres on port 54329
 npm run dev         # backend on port 8787
-npm run dashboard   # dashboard on port 5173, sign in as admin@local.test
+npm run dashboard   # dashboard on port 5173, sign in as admin@local.test or client@local.test
 ```
 
 Without an AI key a scripted stand-in answers. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in your shell to use a real model. Run `npm test`, `npm run typecheck` and `npm run build` before you push.
 
 ### Put it online
 
-Never commit a key. This repository is public.
+Never commit a secret key.
 
 1. **Database and backend.** With the [Supabase CLI](https://supabase.com/docs/guides/cli):
    ```bash
@@ -37,29 +38,35 @@ Never commit a key. This repository is public.
    supabase db push
    supabase functions deploy studio
    ```
-2. **AI key.** In Supabase, open Edge Functions, then Secrets, and add `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
-3. **Dashboard.** In GitHub, set Settings, Pages, Source to "GitHub Actions". Then run the Dashboard workflow. For another Supabase project, change the address and publishable key in `.github/workflows/dashboard.yml`.
+2. **AI key.** In Supabase, open Edge Functions, then Secrets, and add `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or both.
+3. **Dashboard and WordPress plugin.** Run `npm run release`. It writes both ZIP files to `dist`. See [hosting](docs/hosting.md).
 4. **First admin.** In Supabase, open Authentication, turn off new sign-ups and add a user. Then run this in the SQL editor:
    ```sql
    insert into studio.staff (email, role) values ('<that email, lowercase>', 'admin');
    ```
+   Add everyone else in the dashboard under Clients and plans, or Team.
 5. **Knowledge.** Open the agent in the dashboard and approve the entries that are right. The agent uses nothing else.
-6. **WhatsApp.** Under Integrations, add Meta's test number and its three credentials. Copy the webhook address shown there into the Meta app and subscribe to `messages`. Do not use a number that runs on the WhatsApp Business app, because connecting it here can disconnect it there.
 
-| Setting | Default | Meaning |
+| Setting in Supabase secrets | Default | Meaning |
 |---|---|---|
-| `DASHBOARD_ORIGIN` | `https://eatinbudget23-source.github.io` | Where the dashboard and demo page are hosted |
-| `PLATFORM_MONTHLY_AI_LIMIT_USD` | `10` | AI spending ceiling for all businesses together |
+| `DASHBOARD_ORIGIN` | `https://eatinbudget23-source.github.io` | Addresses of the dashboard, separated by commas |
+| `PLATFORM_MONTHLY_AI_LIMIT_USD` | `10` | AI spending ceiling for all agents together |
+| `WHATSAPP_PRODUCTION_ENABLED` | off | `true` allows real WhatsApp numbers |
 | `META_GRAPH_VERSION` | `v26.0` | Meta Graph API version |
 
-WhatsApp credentials are entered in the dashboard and encrypted in Supabase Vault. They are never shown again.
+### Guides
+
+- [Hosting the dashboard on Hostinger](docs/hosting.md)
+- [Website chat: WordPress plugin and JavaScript](docs/website-chat.md)
+- [WhatsApp: test number, rules and Embedded Signup](docs/whatsapp.md)
+- [Before the first outside client](docs/commercial-readiness.md)
 
 ### Limits to know about
 
 - Staff see handovers in the dashboard only. There are no email or phone alerts yet.
 - Images, voice notes and files are not opened. The assistant knows only that one was sent.
-- Staff can reply on WhatsApp only within 24 hours of the customer's last message.
-- The 360dialog connector has never run against a real 360dialog account.
+- The AI cannot see orders or calendars, so orders and bookings always go to a person.
+- The 360dialog connector is optional and has never run against a real 360dialog account.
 
 ## Claude Code MCP servers
 

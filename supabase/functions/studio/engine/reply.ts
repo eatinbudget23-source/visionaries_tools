@@ -12,6 +12,7 @@ const HISTORY = 12;
 const HANDOVER_TEXT = {
   en: "Thank you! Our team will check this and reply to you here.",
   ur: "شکریہ! ہماری ٹیم اسے دیکھ کر آپ کو یہیں جواب دے گی۔",
+  ar: "شكرًا لك! سيراجع فريقنا هذا ويرد عليك هنا.",
   roman_ur: "Shukriya! Hamari team ise dekh kar aap ko yahin jawab degi.",
 };
 
@@ -34,7 +35,7 @@ interface Context {
   entries: Entry[];
   history: { id: string; direction: string; body: string; answered: boolean }[];
   lead: Record<string, string>;
-  overLimit: boolean;
+  overLimit: "" | "spending" | "plan";
   resend: { id: string; body: string } | null;
 }
 
@@ -122,10 +123,12 @@ async function load(tx: Tx, job: Job, platformLimitUsd: number): Promise<Context
   const [lead] = await tx<{ data: Record<string, string> }[]>`select data from studio.leads where conversation_id = ${job.conversation_id} order by updated_at desc limit 1`;
   const [spend] = await tx<{ total: string }[]>`select coalesce(sum(cost_usd), 0) as total from studio.usage_events where created_at >= date_trunc('month', now())`;
   const [{ total: platform }] = await tx<{ total: string }[]>`select studio.platform_ai_spend() as total`;
+  const [{ allowed }] = await tx<{ allowed: boolean }[]>`select studio.plan_allows_reply() as allowed`;
+  const overSpend = Number(spend.total) >= Number(business.monthly_limit_usd) || Number(platform) >= platformLimitUsd;
   return {
     business, conversation, entries, history, resend: resend ?? null,
     lead: lead?.data ?? {},
-    overLimit: Number(spend.total) >= Number(business.monthly_limit_usd) || Number(platform) >= platformLimitUsd,
+    overLimit: overSpend ? "spending" : allowed ? "" : "plan",
   };
 }
 
@@ -137,7 +140,8 @@ async function compose(deps: Deps, job: Job, context: Context): Promise<Outcome>
     reply: HANDOVER_TEXT[language], draft, handover: { reason, details },
   });
 
-  if (context.overLimit) return giveUp("spending_limit", "The monthly spending limit has been reached.");
+  if (context.overLimit === "spending") return giveUp("spending_limit", "The monthly spending limit has been reached.");
+  if (context.overLimit === "plan") return giveUp("plan_limit", "The plan's monthly AI replies have been used.");
   const ai = deps.ai(business.ai_provider);
   if (!ai) return giveUp("assistant_problem", `No API key is set for ${business.ai_provider}.`);
 
@@ -275,7 +279,10 @@ async function retryOrHandOver(deps: Deps, job: Job, error: string): Promise<voi
 const ROMAN_URDU = /\b(hai|hain|kya|kia|kaise|kese|mujhe|mera|meri|mere|nahi|nahin|aap|ap|kab|kahan|karna|krna|chahiye|chahye|shukriya|salam|bhai|ka|ki|ko|se|mein|ho|hoon)\b/gi;
 
 export function guessLanguage(text: string, previous: string): keyof typeof HANDOVER_TEXT {
-  if (/[\u0600-\u06ff]/.test(text)) return "ur";
+  // Urdu has letters that Arabic does not, and the other way round.
+  if (/[ٹڈڑںےہھگچپکی]/.test(text)) return "ur";
+  if (/[ةيكىأإ]/.test(text)) return "ar";
+  if (/[\u0600-\u06ff]/.test(text)) return previous === "ar" ? "ar" : "ur";
   if ((text.match(ROMAN_URDU) ?? []).length >= 2) return "roman_ur";
   if (previous === "roman_ur" && text.length < 25) return "roman_ur";
   return "en";

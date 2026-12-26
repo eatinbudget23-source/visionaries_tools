@@ -4,12 +4,12 @@ import type { PageProps } from "../main.tsx";
 import { Action, Field, Form, Loading, Page, Tag, words } from "../ui.tsx";
 
 interface Entry { id: string; topic: string; title: string; content: string; source: string; status: string; approved_by: string | null; approved_at: string | null }
-const TOPICS = ["general", "ordering", "delivery", "payment", "pricing", "cancellation", "refunds", "registration", "commission", "payouts", "support"];
+const TOPICS = ["general", "ordering", "delivery", "payment", "pricing", "cancellation", "refunds", "registration", "commission", "payouts", "support", "products", "services", "appointments", "hours", "policies"];
 const LABELS: Record<string, [string, "" | "good" | "wait"]> = {
   pending: ["Waiting for approval", "wait"], draft: ["Draft", ""], approved: ["Approved", "good"], archived: ["Archived", ""],
 };
 
-export function Knowledge({ business, admin, refresh }: PageProps) {
+export function Knowledge({ business, admin, manager, refresh }: PageProps) {
   const path = `/businesses/${business}/knowledge`;
   const { data, error, reload } = useApi<Entry[]>(path);
   const [editing, setEditing] = useState<string | null>(null);
@@ -52,9 +52,9 @@ export function Knowledge({ business, admin, refresh }: PageProps) {
                     <div className="row"><h2>{entry.title}</h2><Tag tone={LABELS[entry.status][1]}>{LABELS[entry.status][0]}</Tag><small>{words(entry.topic)}</small></div>
                     <p dir="auto">{entry.content}</p>
                     <small>{entry.source}{entry.approved_by && ` Approved by ${entry.approved_by}.`}</small>
-                    {admin && (
+                    {manager && (
                       <div className="row">
-                        {["pending", "draft"].includes(entry.status) && <Action className="primary" run={async () => {
+                        {admin && ["pending", "draft"].includes(entry.status) && <Action className="primary" run={async () => {
                           await api("POST", `${path}/${entry.id}/approve`, { title: entry.title, content: entry.content });
                           await done();
                         }}>Approve</Action>}
