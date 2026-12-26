@@ -1,0 +1,1 @@
+import{r as e,t}from"./chat-D8pQXyGa.js";document.addEventListener(`visionaries-chat-ready`,e=>{document.title=`${e.detail} chat demo`}),t(document.getElementById(`chat`),{api:e,token:location.hash.slice(1)||`missing`});
