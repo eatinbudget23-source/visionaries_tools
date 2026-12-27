@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Business, Entry } from "../supabase/functions/studio/engine/prompt.ts";
-import { guessLanguage } from "../supabase/functions/studio/engine/reply.ts";
+import { expectedScript, guessLanguage, isNeutral } from "../supabase/functions/studio/engine/language.ts";
 import { normalizeDigits, problemsWith } from "../supabase/functions/studio/engine/validate.ts";
 import { draft } from "./setup.ts";
 
@@ -68,4 +68,13 @@ test("guesses the customer's language", () => {
   expect(guessLanguage("السلام عليكم", "ar")).toBe("ar");
   expect(guessLanguage("Where is my order?", "")).toBe("en");
   expect(guessLanguage("12345", "roman_ur")).toBe("roman_ur");
+});
+
+test("messages without a language of their own", () => {
+  for (const text of ["1235", "👍", "?", "ok", "Sana Khan", "https://example.com/a"]) expect([text, isNeutral(text)]).toEqual([text, true]);
+  for (const text of ["urdu please", "in English", "I want to register", "جی", "mera order kahan hai"]) expect([text, isNeutral(text)]).toEqual([text, false]);
+  expect(expectedScript("ok", "ar")).toBe("arabic");
+  expect(expectedScript("ok", "")).toBeNull();
+  expect(expectedScript("urdu please", "en")).toBeNull();
+  expect(expectedScript("Where is my order?", "ur")).toBe("latin");
 });

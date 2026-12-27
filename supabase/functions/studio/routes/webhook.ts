@@ -4,7 +4,7 @@ import type { Tx } from "../db.ts";
 import { loadSecrets } from "../engine/channels.ts";
 import { enqueueReply } from "../engine/jobs.ts";
 import { drainJobs } from "../engine/reply.ts";
-import type { DeliveryStatus, InboundMessage } from "../messaging/types.ts";
+import type { BusinessMessage, DeliveryStatus, InboundMessage } from "../messaging/types.ts";
 
 interface Channel {
   id: string;
@@ -44,6 +44,8 @@ export async function webhook(req: Request, deps: Deps, channelId: string): Prom
     return new Response("Bad request", { status: 400 });
   }
 
+  for (const account of provider.disconnected?.(payload) ?? []) await switchOff(deps, channel, account);
+
   let queued = false;
   for (const batch of provider.parse(payload)) {
     const target = await resolveChannel(deps, channel, batch.phoneNumberId);
@@ -54,6 +56,7 @@ export async function webhook(req: Request, deps: Deps, channelId: string): Prom
     if (target.status !== "active") continue;
     queued = (await deps.db.tenant(target.business_id, async (tx) => {
       for (const status of batch.statuses) await saveStatus(tx, status);
+      for (const echo of batch.echoes) await saveEcho(tx, target, echo);
       let any = false;
       for (const message of batch.messages) any = (await saveInbound(tx, target, message, deps.settings.debounceMs)) || any;
       return any;
@@ -112,6 +115,35 @@ async function saveInbound(tx: Tx, channel: Channel, message: InboundMessage, de
   if (optOut || conversation.ai_paused || conversation.business_paused) return false;
   await enqueueReply(tx, business, conversation.id, debounceMs);
   return true;
+}
+
+/** The owner answered in the WhatsApp Business app. That counts as a person taking over, so the AI stays silent. */
+async function saveEcho(tx: Tx, channel: Channel, echo: BusinessMessage): Promise<void> {
+  const business = channel.business_id, owner = "WhatsApp Business app";
+  const [contact] = await tx<{ id: string }[]>`
+    insert into studio.contacts (business_id, kind, external_id) values (${business}, 'whatsapp', ${echo.to})
+    on conflict (business_id, kind, external_id) do update set external_id = excluded.external_id returning id`;
+  const [conversation] = await tx<{ id: string }[]>`
+    insert into studio.conversations (business_id, contact_id, channel_id) values (${business}, ${contact.id}, ${channel.id})
+    on conflict (channel_id, contact_id) where channel_id is not null do update set updated_at = now() returning id`;
+  const [saved] = await tx`
+    insert into studio.messages (business_id, conversation_id, direction, author, staff_email, body, status, provider_message_id)
+    values (${business}, ${conversation.id}, 'out', 'staff', ${owner}, ${echo.text}, 'sent', ${echo.id})
+    on conflict (business_id, provider_message_id) do nothing returning id`;
+  if (!saved) return;
+  await tx`update studio.messages set answered = true where conversation_id = ${conversation.id} and direction = 'in' and not answered`;
+  await tx`update studio.conversations set ai_paused = true, paused_at = now(), status = 'human', assigned_to = ${owner}, last_message_at = now() where id = ${conversation.id}`;
+  await tx`update studio.handovers set status = 'taken', handled_by = ${owner} where conversation_id = ${conversation.id} and status = 'open'`;
+}
+
+/** The business removed our app from its WhatsApp account. Only numbers of the app that signed this call are touched. */
+async function switchOff(deps: Deps, channel: Channel, account: string): Promise<void> {
+  const detail = "The business disconnected this number from the app. Connect it again to go on.";
+  const numbers = await deps.db.system((tx) => tx<{ business_id: string }[]>`
+    update studio.channels set status = 'inactive', health_ok = false, health_detail = ${detail}, checked_at = now()
+    where provider = ${channel.provider} and waba_id = ${account} and waba_id <> '' and (id = ${channel.id} or (app_id <> '' and app_id = ${channel.app_id}))
+    returning business_id`);
+  for (const n of numbers) await logError(deps.db, n.business_id, "webhook", `WhatsApp: ${detail}`);
 }
 
 const ORDER = ["sending", "unconfirmed", "sent", "delivered", "read"];

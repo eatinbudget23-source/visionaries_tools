@@ -39,6 +39,7 @@ const deps: Deps = {
     import("../supabase/functions/studio/messaging/meta.ts").then((m) => ["meta", m.metaProvider()]),
     import("../supabase/functions/studio/messaging/dialog360.ts").then((m) => ["dialog360", m.dialog360Provider()]),
   ])),
+  signup: null,
   verifyUser: async (email) => ({ id: createHash("md5").update(email).digest("hex").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"), email }),
   createLogin: async () => "local-only",
   sendEmail: async (email) => console.log("Email", email),

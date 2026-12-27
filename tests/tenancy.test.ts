@@ -57,7 +57,7 @@ test("the admin API cannot reach a record through the wrong business", async () 
 
 test("secrets are never returned", async () => {
   const { data } = await s.admin("GET", `/businesses/${s.eib}/channels`);
-  expect(data[0].secrets_set).toEqual(["access_token", "app_secret", "verify_token"]);
+  expect(data.channels[0].secrets_set).toEqual(["access_token", "app_secret", "verify_token"]);
   expect(JSON.stringify(data)).not.toContain("meta-app-secret");
   const [log] = await s.sql`select string_agg(subject, ' ') as all from studio.audit_log`;
   expect(log.all).not.toContain("meta-app-secret");

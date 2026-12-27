@@ -4,8 +4,11 @@ import type { Tx } from "../db.ts";
 import type { Secrets, SendResult } from "../messaging/types.ts";
 import { alertTeam } from "./alerts.ts";
 import { loadSecrets, recordMessageCost, recordSend } from "./channels.ts";
+import { checkDueChannels } from "./health.ts";
 import { claimJob, type Job, MAX_ATTEMPTS, MISSING_FACT, openHandover, recoverJobs } from "./jobs.ts";
+import { guessLanguage, languageAfter } from "./language.ts";
 import { asDraft, type Business, type Draft, DRAFT_SCHEMA, type Entry, notes, systemPrompt } from "./prompt.ts";
+import { ticketName } from "./tickets.ts";
 import { problemsWith } from "./validate.ts";
 
 const HISTORY = 12;
@@ -23,11 +26,14 @@ const TOLD_TO_CUSTOMER = [...STAFF_REQUESTS, "human_request", "appointment"];
 
 /** Added to the reply that opens a request, so the customer always learns that a person has it now. */
 const REQUEST_SENT = {
-  en: (order: string) => `Your request${order && ` about order ${order}`} has been sent to our support team. They will reply to you here. Meanwhile, you can ask me anything else.`,
-  ur: (order: string) => `آپ کی درخواست${order && ` (آرڈر ${order})`} ہماری سپورٹ ٹیم کو بھیج دی گئی ہے۔ ٹیم آپ کو یہیں جواب دے گی۔ اس دوران آپ مجھ سے کچھ اور پوچھ سکتے ہیں۔`,
-  ar: (order: string) => `تم إرسال طلب المساعدة${order && ` بخصوص الطلب ${order}`} إلى فريق الدعم، وسيرد عليك هنا. يمكنك في هذه الأثناء أن تسألني عن أي شيء آخر.`,
-  roman_ur: (order: string) => `Aap ki request${order && ` (order ${order})`} hamari support team ko bhej di gayi hai. Team aap ko yahin jawab degi. Is dauran aap mujh se kuch aur pooch sakte hain.`,
+  en: (ticket: string, order: string) => `Your request${order && ` about order ${order}`} has been sent to our support team. Your ticket number is ${ticket}. They will reply to you here. Meanwhile, you can ask me anything else.`,
+  ur: (ticket: string, order: string) => `آپ کی درخواست${order && ` (آرڈر ${order})`} ہماری سپورٹ ٹیم کو بھیج دی گئی ہے۔ آپ کا ٹکٹ نمبر ${ticket} ہے۔ ٹیم آپ کو یہیں جواب دے گی۔ اس دوران آپ مجھ سے کچھ اور پوچھ سکتے ہیں۔`,
+  ar: (ticket: string, order: string) => `تم إرسال طلب المساعدة${order && ` بخصوص الطلب ${order}`} إلى فريق الدعم. رقم التذكرة ${ticket}. سيرد عليك الفريق هنا. يمكنك في هذه الأثناء أن تسألني عن أي شيء آخر.`,
+  roman_ur: (ticket: string, order: string) => `Aap ki request${order && ` (order ${order})`} hamari support team ko bhej di gayi hai. Aap ka ticket number ${ticket} hai. Team aap ko yahin jawab degi. Is dauran aap mujh se kuch aur pooch sakte hain.`,
 };
+
+/** What the customer may hear about a ticket. */
+const TICKET_STATUS: Record<string, string> = { open: "waiting for the team", taken: "the team is working on it", resolved: "resolved by the team" };
 
 interface Conversation {
   id: string;
@@ -48,7 +54,9 @@ interface Context {
   entries: Entry[];
   history: { id: string; direction: string; body: string; answered: boolean }[];
   lead: Record<string, string>;
-  openRequests: string[];
+  tickets: string[];
+  /** Order numbers whose ticket was resolved lately. Asking how it went is not a new request. */
+  settledOrders: string[];
   overLimit: "" | "spending" | "plan";
   resend: { id: string; body: string } | null;
 }
@@ -71,6 +79,7 @@ export async function drainJobs(deps: Deps, max = 20): Promise<number> {
     done++;
   }
   await alertTeam(deps);
+  await checkDueChannels(deps);
   return done;
 }
 
@@ -137,8 +146,11 @@ async function load(tx: Tx, job: Job, platformLimitUsd: number): Promise<Context
 
   const entries = await tx<Entry[]>`select id, topic, title, content from studio.knowledge_entries where status = 'approved' order by created_at, id`;
   const [lead] = await tx<{ data: Record<string, string> }[]>`select data from studio.leads where conversation_id = ${job.conversation_id} order by updated_at desc limit 1`;
-  const requests = await tx<{ reason: string; order_number: string }[]>`
-    select reason, order_number from studio.handovers where conversation_id = ${job.conversation_id} and status <> 'resolved' order by created_at`;
+  // Reasons such as a delivery problem are for the team only, so the AI does not see them.
+  const tickets = await tx<{ number: number; reason: string; order_number: string; status: string }[]>`
+    select number, reason, order_number, status from studio.handovers
+    where conversation_id = ${job.conversation_id} and reason = any(${[...TOLD_TO_CUSTOMER, MISSING_FACT]}::text[])
+      and (status <> 'resolved' or resolved_at > now() - interval '7 days') order by created_at desc limit 10`;
   const [spend] = await tx<{ total: string }[]>`select coalesce(sum(cost_usd), 0) as total from studio.usage_events where created_at >= date_trunc('month', now())`;
   const [{ total: platform }] = await tx<{ total: string }[]>`select studio.platform_ai_spend() as total`;
   const [{ allowed }] = await tx<{ allowed: boolean }[]>`select studio.plan_allows_reply() as allowed`;
@@ -146,7 +158,8 @@ async function load(tx: Tx, job: Job, platformLimitUsd: number): Promise<Context
   return {
     business, conversation, entries, history, resend: resend ?? null,
     lead: lead?.data ?? {},
-    openRequests: requests.map((r) => `${r.reason}${r.order_number && `, order ${r.order_number}`}`),
+    tickets: tickets.map((t) => `${ticketName(t.number)}: ${t.reason}${t.order_number && `, order ${t.order_number}`}, ${TICKET_STATUS[t.status]}`),
+    settledOrders: tickets.filter((t) => t.status === "resolved" && t.order_number).map((t) => t.order_number),
     overLimit: overSpend ? "spending" : allowed ? "" : "plan",
   };
 }
@@ -166,7 +179,7 @@ async function compose(deps: Deps, job: Job, context: Context): Promise<Outcome>
 
   const system = systemPrompt(business, entries);
   const messages = [
-    { role: "user" as const, content: notes(conversation.summary, conversation.order_number, context.lead, context.openRequests) },
+    { role: "user" as const, content: notes(conversation.summary, conversation.order_number, context.lead, context.tickets, conversation.language) },
     ...history.map((m) => ({ role: m.direction === "in" ? ("user" as const) : ("assistant" as const), content: m.body })),
   ];
   const customerText = history.filter((m) => m.direction === "in").map((m) => m.body).join("\n");
@@ -188,16 +201,20 @@ async function compose(deps: Deps, job: Job, context: Context): Promise<Outcome>
       continue;
     }
     // The latest message decides the script; the whole visible chat may supply an order number.
-    problems = problemsWith(draft, business, entries, customerText, pending);
-    if (problems.length === 0) return { reply: draft.reply.trim(), draft, handover: handoverFor(draft) };
+    problems = problemsWith(draft, business, entries, customerText, pending, conversation.language, context.tickets.join(" "));
+    if (problems.length === 0) {
+      draft.language = languageAfter(draft, pending, conversation.language) as Draft["language"];
+      return { reply: draft.reply.trim(), draft, handover: handoverFor(draft, context.settledOrders) };
+    }
   }
   return giveUp("answer_not_verified", problems.join(" "));
 }
 
 /** Rules that hold whatever the model decided. */
-function handoverFor(draft: Draft): Outcome["handover"] {
+function handoverFor(draft: Draft, settledOrders: string[]): Outcome["handover"] {
   const details = draft.handover_reason || draft.summary;
   if (draft.request_type === "human_request") return { reason: "human_request", details };
+  if (!draft.handover && settledOrders.includes(draft.order_number)) return null;
   if (STAFF_REQUESTS.includes(draft.request_type) && draft.order_number) return { reason: draft.request_type, details };
   if (draft.handover) return { reason: TOLD_TO_CUSTOMER.includes(draft.request_type) ? draft.request_type : MISSING_FACT, details };
   return null;
@@ -215,9 +232,9 @@ async function save(tx: Tx, job: Job, context: Context, outcome: Outcome): Promi
   let reply = outcome.reply;
   if (handover) {
     const order = STAFF_REQUESTS.includes(handover.reason) ? orderNumber : "";
-    const created = await openHandover(tx, business.id, conversation.id, handover.reason, handover.details, order);
-    if (created && draft && TOLD_TO_CUSTOMER.includes(handover.reason)) {
-      reply += `\n\n${REQUEST_SENT[draft.language === "other" ? "en" : draft.language](order)}`;
+    const ticket = await openHandover(tx, business.id, conversation.id, handover.reason, handover.details, order);
+    if (ticket && draft && TOLD_TO_CUSTOMER.includes(handover.reason)) {
+      reply += `\n\n${REQUEST_SENT[draft.language === "other" ? "en" : draft.language](ticketName(ticket), order)}`;
     }
   }
 
@@ -280,6 +297,8 @@ async function sendFailed(deps: Deps, job: Job, messageId: string, result: SendR
   await logError(deps.db, job.business_id, "send", result.error);
   if (result.outcome === "retry" && job.attempts < MAX_ATTEMPTS) return retryOrHandOver(deps, job, result.error);
   await deps.db.tenant(job.business_id, async (tx) => {
+    // A refused message can mean that the access token has ended, so the number is checked again at once.
+    await tx`update studio.channels set checked_at = null where id = (select channel_id from studio.conversations where id = ${job.conversation_id})`;
     await tx`update studio.messages set status = 'failed' where id = ${messageId} and status = 'sending'`;
     await tx`update studio.jobs set status = 'failed', locked_until = null, last_error = ${result.error} where id = ${job.id}`;
     await openHandover(tx, job.business_id, job.conversation_id, "delivery_problem", result.error);
@@ -300,16 +319,4 @@ async function retryOrHandOver(deps: Deps, job: Job, error: string): Promise<voi
     await tx`update studio.jobs set status = 'failed', locked_until = null, last_error = ${error.slice(0, 300)} where id = ${job.id}`;
     if (!other) await openHandover(tx, job.business_id, job.conversation_id, "assistant_problem", "The assistant could not answer.");
   });
-}
-
-const ROMAN_URDU = /\b(hai|hain|kya|kia|kaise|kese|mujhe|mera|meri|mere|nahi|nahin|aap|ap|kab|kahan|karna|krna|chahiye|chahye|shukriya|salam|bhai|ka|ki|ko|se|mein|ho|hoon)\b/gi;
-
-export function guessLanguage(text: string, previous: string): keyof typeof HANDOVER_TEXT {
-  // Urdu has letters that Arabic does not, and the other way round.
-  if (/[ٹڈڑںےہھگچپکی]/.test(text)) return "ur";
-  if (/[ةيكىأإ]/.test(text)) return "ar";
-  if (/[\u0600-\u06ff]/.test(text)) return previous === "ar" ? "ar" : "ur";
-  if ((text.match(ROMAN_URDU) ?? []).length >= 2) return "roman_ur";
-  if (previous === "roman_ur" && text.length < 25) return "roman_ur";
-  return "en";
 }

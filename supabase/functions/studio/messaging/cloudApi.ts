@@ -1,4 +1,4 @@
-import type { DeliveryStatus, InboundMessage, SendResult, WebhookBatch } from "./types.ts";
+import type { BusinessMessage, DeliveryStatus, InboundMessage, SendResult, WebhookBatch } from "./types.ts";
 
 // Meta's Cloud API message format. 360dialog uses the same one, so both providers share this file.
 
@@ -13,7 +13,8 @@ export function parseCloudApi(payload: unknown): WebhookBatch[] {
   const batches: WebhookBatch[] = [];
   for (const entry of list(obj(payload).entry)) {
     for (const change of list(entry.changes)) {
-      if (change.field !== "messages") continue;
+      // Past chats and contacts that Meta can share (history, smb_app_state_sync) are left out on purpose.
+      if (change.field !== "messages" && change.field !== "smb_message_echoes") continue;
       const value = obj(change.value);
       const phoneNumberId = str(obj(value.metadata).phone_number_id);
       if (!phoneNumberId) continue;
@@ -22,10 +23,35 @@ export function parseCloudApi(payload: unknown): WebhookBatch[] {
         phoneNumberId,
         messages: list(value.messages).flatMap((m) => toMessage(m, names)),
         statuses: list(value.statuses).flatMap(toStatus),
+        echoes: list(value.message_echoes).flatMap(toEcho),
       });
     }
   }
   return batches;
+}
+
+/** Accounts whose owner removed our app, for example in the settings of the WhatsApp Business app. */
+export const disconnectedAccounts = (payload: unknown): string[] =>
+  list(obj(payload).entry).flatMap((entry) =>
+    list(entry.changes)
+      .filter((change) => change.field === "account_update" && obj(change.value).event === "PARTNER_REMOVED")
+      .map((change) => str(obj(obj(change.value).waba_info).waba_id) || str(entry.id)));
+
+const textOf = (m: Json, kind: string, sender: string): string => {
+  const interactive = obj(m.interactive);
+  return (
+    str(obj(m.text).body) ||
+    str(obj(m.button).text) ||
+    str(obj(interactive.button_reply).title) ||
+    str(obj(interactive.list_reply).title) ||
+    [str(obj(m[kind]).caption), `[${sender} sent a ${kind} message, which the assistant cannot open]`].filter(Boolean).join("\n")
+  ).slice(0, 4096);
+};
+
+function toEcho(m: Json): BusinessMessage[] {
+  const id = str(m.id), to = str(m.to) || str(m.to_user_id), kind = str(m.type) || "unknown";
+  if (!id || !to || kind === "reaction" || kind === "system") return [];
+  return [{ id, to, text: textOf(m, kind, "The business") }];
 }
 
 function toMessage(m: Json, names: Map<string, string>): InboundMessage[] {
@@ -35,16 +61,7 @@ function toMessage(m: Json, names: Map<string, string>): InboundMessage[] {
   const kind = str(m.type) || "unknown";
   // Reactions and system notices need no answer.
   if (!id || !from || kind === "reaction" || kind === "system") return [];
-  const interactive = obj(m.interactive);
-  const text =
-    str(obj(m.text).body) ||
-    str(obj(m.button).text) ||
-    str(obj(interactive.button_reply).title) ||
-    str(obj(interactive.list_reply).title) ||
-    [str(obj(m[kind]).caption), `[The customer sent a ${kind} message, which the assistant cannot open]`]
-      .filter(Boolean)
-      .join("\n");
-  return [{ id, from, name: (names.get(from) ?? "").slice(0, 120), kind, text: text.slice(0, 4096) }];
+  return [{ id, from, name: (names.get(from) ?? "").slice(0, 120), kind, text: textOf(m, kind, "The customer") }];
 }
 
 function toStatus(s: Json): DeliveryStatus[] {

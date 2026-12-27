@@ -1,6 +1,7 @@
 import type { AiProvider } from "./ai/types.ts";
 import type { Db } from "./db.ts";
 import type { Email } from "./email.ts";
+import type { MetaSignup } from "./messaging/signup.ts";
 import type { MessagingProvider } from "./messaging/types.ts";
 
 /** Everything the backend needs from outside. Tests pass their own versions. */
@@ -9,6 +10,8 @@ export interface Deps {
   /** Returns null when the provider's API key has not been set. */
   ai(provider: string): AiProvider | null;
   messaging: Record<string, MessagingProvider>;
+  /** Null until Meta has approved the app and its values are set. */
+  signup: MetaSignup | null;
   /** Resolves a Supabase Auth access token to a user with a confirmed email. */
   verifyUser(token: string): Promise<{ id: string; email: string } | null>;
   /** Creates a sign-in and returns its first password, or null if the email already has one. */

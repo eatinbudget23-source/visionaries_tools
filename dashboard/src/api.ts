@@ -93,7 +93,7 @@ export interface Business {
 export interface Summary extends Pick<Business, "id" | "name" | "slug" | "status" | "ai_paused" | "ai_provider" | "ai_model" | "monthly_limit_usd"> {
   client: string; client_id: string; level: "admin" | "manager" | "agent";
   /** Chats with an open request, and the open requests in all of them. */
-  waiting: number; open_requests: number; conversations_7d: number; qualified_leads: number; pending_knowledge: number; approved_knowledge: number; spend_usd: number;
+  waiting: number; open_requests: number; whatsapp_problems: number; conversations_7d: number; qualified_leads: number; pending_knowledge: number; approved_knowledge: number; spend_usd: number;
 }
 export interface Overview {
   businesses: Summary[];

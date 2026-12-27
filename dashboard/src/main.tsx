@@ -12,9 +12,11 @@ import { Inbox } from "./pages/Inbox.tsx";
 import { Integrations } from "./pages/Integrations.tsx";
 import { Knowledge } from "./pages/Knowledge.tsx";
 import { Leads } from "./pages/Leads.tsx";
+import { Setup, SetUpClient } from "./pages/Setup.tsx";
 import { Share } from "./pages/Share.tsx";
 import { System } from "./pages/System.tsx";
 import { Team } from "./pages/Team.tsx";
+import { Tickets } from "./pages/Tickets.tsx";
 import { Usage } from "./pages/Usage.tsx";
 import "./style.css";
 import { Field, Form, Loading } from "./ui.tsx";
@@ -26,10 +28,12 @@ export interface PageProps {
   /** May change this agent's own settings. Always true for an admin. */
   manager: boolean;
   refresh: () => void;
+  /** The last part of the address, such as one chat. */
+  item?: string;
 }
 
 const PAGES = {
-  inbox: ["Inbox", Inbox], leads: ["Leads", Leads], knowledge: ["Knowledge", Knowledge], share: ["Demo and website chat", Share],
+  setup: ["Setup guide", Setup], inbox: ["Inbox", Inbox], tickets: ["Tickets", Tickets], leads: ["Leads", Leads], knowledge: ["Knowledge", Knowledge], share: ["Demo and website chat", Share],
   usage: ["Analytics and cost", Usage], agent: ["Agent settings", Agent], integrations: ["WhatsApp", Integrations], team: ["Team", Team],
 } as const;
 const MANAGERS_ONLY = ["integrations", "team"];
@@ -46,7 +50,7 @@ function useRoute(): string[] {
 }
 
 function App({ staff, leave }: { staff: Staff; leave: () => void }) {
-  const [first, second] = useRoute();
+  const [first, second, third] = useRoute();
   const [background, setBackground] = useState(alertsSaved);
   const { data, error, reload } = useApi<Overview>("/overview", 20_000, background);
   const alerts = useAlerts(data?.businesses.reduce((sum, b) => sum + b.open_requests, 0));
@@ -74,17 +78,19 @@ function App({ staff, leave }: { staff: Staff; leave: () => void }) {
         </label>
         {business && Object.entries(PAGES).filter(([key]) => manager || !MANAGERS_ONLY.includes(key)).map(([key, [label]]) => (
           <a key={key} href={`#/${business.id}/${key}`} aria-current={page === key ? "page" : undefined}>
-            {label}{key === "inbox" && business.waiting > 0 && <span className="count">{business.waiting}</span>}
+            {label}{key === "tickets" && business.open_requests > 0 && <span className="count" title="Not resolved">{business.open_requests}</span>}
+            {key === "integrations" && business.whatsapp_problems > 0 && <span className="count" title="Needs attention">!</span>}
           </a>
         ))}
         <div className="foot"><button aria-pressed={alerts.on} onClick={async () => { await alerts.toggle(); setBackground(alertsSaved()); }}>{alerts.on ? "Turn off alerts" : "Turn on sound and pop-up alerts"}</button><br />{staff.email}<br /><a href="#/account">Change password</a><button onClick={async () => { await signOut(); leave(); }}>Sign out</button></div>
       </nav>
       {!data ? <main className="page"><Loading error={error} /></main>
         : first === "new" && admin ? <NewAgent done={async (id) => { await reload(); location.hash = `/${id}/agent`; }} />
+        : first === "new-client" && admin ? <SetUpClient refresh={reload} />
         : first === "clients" && admin ? <Clients refresh={reload} />
         : first === "system" && admin ? <System />
         : first === "account" ? <Account />
-        : business ? <View key={`${business.id}-${page}`} business={business.id} admin={admin} manager={manager} refresh={reload} />
+        : business ? <View key={`${business.id}-${page}`} business={business.id} admin={admin} manager={manager} refresh={reload} item={third} />
         : <Home overview={data} admin={admin} />}
     </div>
   );

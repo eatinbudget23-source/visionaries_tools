@@ -4,12 +4,15 @@ import { Page, Tag, usd } from "../ui.tsx";
 export function Home({ overview, admin }: { overview: Overview; admin: boolean }) {
   const waiting = overview.businesses.filter((b) => b.waiting > 0);
   return (
-    <Page title="Overview" action={admin && <a className="primary" href="#/new">Create agent</a>}
+    <Page title="Overview" action={admin && <div className="row"><a href="#/new">Create agent</a><a className="primary" href="#/new-client">Set up a client</a></div>}
       intro={waiting.length ? undefined : "Nobody is waiting for a person right now."}>
       {waiting.map((b) => (
         <p className="notice" key={b.id}>
-          <a href={`#/${b.id}/inbox`}>{b.waiting} {b.waiting === 1 ? "conversation needs" : "conversations need"} a person</a> at {b.name}
+          <a href={`#/${b.id}/tickets`}>{b.open_requests} {b.open_requests === 1 ? "ticket is" : "tickets are"} not resolved</a> at {b.name}
         </p>
+      ))}
+      {overview.businesses.filter((b) => b.whatsapp_problems > 0).map((b) => (
+        <p className="notice bad" key={b.id}><a href={`#/${b.id}/integrations`}>The WhatsApp connection needs attention</a> at {b.name}</p>
       ))}
       <div className="sheet scroll">
         <table>

@@ -8,6 +8,7 @@ import { type Deps, logError } from "./deps.ts";
 import { resendEmail } from "./email.ts";
 import { dialog360Provider } from "./messaging/dialog360.ts";
 import { metaProvider } from "./messaging/meta.ts";
+import { metaSignup } from "./messaging/signup.ts";
 
 declare const Deno: { env: { get(name: string): string | undefined }; serve(handler: (req: Request) => Promise<Response>): void };
 declare const EdgeRuntime: { waitUntil(work: Promise<unknown>): void };
@@ -22,6 +23,8 @@ const deps: Deps = {
   db: connect(env("SUPABASE_DB_URL")),
   ai: (provider) => ai[provider] ?? null,
   messaging: { meta: metaProvider(env("META_GRAPH_VERSION") || undefined), dialog360: dialog360Provider() },
+  signup: env("META_APP_ID") && env("META_APP_SECRET") && env("META_SIGNUP_CONFIG_ID")
+    ? metaSignup(env("META_APP_ID"), env("META_APP_SECRET"), env("META_SIGNUP_CONFIG_ID"), env("META_GRAPH_VERSION") || undefined) : null,
   async verifyUser(token) {
     const res = await fetch(`${env("SUPABASE_URL")}/auth/v1/user`, {
       headers: { authorization: `Bearer ${token}`, apikey: env("SUPABASE_ANON_KEY") },

@@ -16,7 +16,7 @@ test("a client sees only its own agents and no platform data", async () => {
   const { data } = await s.as("owner@eib.example")("GET", "/overview");
   expect(data.businesses.map((b: any) => [b.name, b.level])).toEqual([["Eat in Budget", "manager"]]);
   expect(data.platform).toBeNull();
-  for (const path of ["/system", "/clients"]) expect((await s.as("owner@eib.example")("GET", path)).status).toBe(403);
+  for (const path of ["/system", "/clients", "/setup"]) expect((await s.as("owner@eib.example")("GET", path)).status).toBe(403);
 });
 
 test("a client cannot reach any route of another client", async () => {
@@ -30,7 +30,7 @@ test("a client cannot reach any route of another client", async () => {
     ["POST", `/conversations/${id}/reply`, { text: "x" }], ["POST", `/conversations/${id}/take-over`], ["POST", `/conversations/${id}/resume`],
     ["POST", `/conversations/${id}/close`], ["DELETE", `/conversations/${id}`], ["GET", "/leads"], ["PATCH", `/leads/${id}`, { status: "closed" }],
     ["GET", "/channels"], ["POST", "/channels", {}], ["PATCH", `/channels/${id}`, {}], ["PUT", `/channels/${id}/secret`, {}], ["POST", `/channels/${id}/check`],
-    ["GET", "/links"], ["POST", "/links", { kind: "demo" }], ["PATCH", `/links/${id}`, { active: false }], ["GET", "/usage"],
+    ["POST", "/signup", {}], ["GET", "/setup"], ["GET", "/tickets"], ["POST", `/tickets/${id}/resolve`, {}], ["POST", `/tickets/${id}/reopen`], ["GET", "/links"], ["POST", "/links", { kind: "demo" }], ["PATCH", `/links/${id}`, { active: false }], ["GET", "/usage"],
   ];
   for (const [method, path, body] of routes) {
     expect([method, path, (await owner(method, other + path, body)).status]).toEqual([method, path, 404]);
@@ -109,7 +109,7 @@ test("a real WhatsApp number stays off until production is enabled", async () =>
   const { data } = await s.admin("POST", eib, { provider: "meta", phone_number_id: "5551234", is_test: false });
   for (const kind of ["access_token", "app_secret", "verify_token"]) await s.admin("PUT", `${eib}/${data.id}/secret`, { kind, value: "12345678" });
   expect((await s.admin("PATCH", `${eib}/${data.id}`, { status: "active" })).status).toBe(409);
-  s.state.sendReplies = [Response.json({ display_phone_number: "+1 555", verified_name: "Test" }), Response.json({ error: { message: "Invalid token" } }, { status: 401 })];
+  s.state.sendReplies = [Response.json({ display_phone_number: "+1 555", verified_name: "Test" }), Response.json({}), Response.json({ error: { message: "Invalid token" } }, { status: 401 })];
   expect((await s.admin("POST", `${eib}/${data.id}/check`)).data).toEqual({ ok: true, detail: "Connected to +1 555, Test." });
   expect((await s.admin("POST", `${eib}/${data.id}/check`)).data.ok).toBe(false);
 });
@@ -120,4 +120,20 @@ test("a website can check its connection key, only from its own address", async 
   expect((await check("https://shop.example")).data).toEqual({ connected: true, name: "Eat in Budget" });
   expect((await check("https://other.example")).status).toBe(403);
   expect((await check("https://shop.example", "x".repeat(32))).status).toBe(404);
+});
+
+test("one form sets up a client that is ready to test", async () => {
+  const form = { client_name: "Bella Salon", name: "Bella", template: "reception", description: "A salon in Lahore", website: "https://bella.example", facts: { hours: "Open 10 to 8.", pricing: "" }, manager_email: "owner@bella.example" };
+  expect((await s.as("owner@eib.example")("POST", "/setup", form)).status).toBe(403);
+  const { status, data } = await s.admin("POST", "/setup", form);
+  expect(status).toBe(200);
+  expect(data).toMatchObject({ password: "first-password", problem: "", demo_token: expect.any(String) });
+  const owner = s.as("owner@bella.example");
+  expect((await owner("GET", "/overview")).data.businesses.map((b: any) => b.name)).toEqual(["Bella"]);
+  expect((await owner("GET", `/businesses/${data.business}`)).data).toMatchObject({ links: [{ label: "Website", url: "https://bella.example" }], intents: expect.arrayContaining([expect.objectContaining({ key: "appointment" })]) });
+  expect((await owner("GET", `/businesses/${data.business}/knowledge`)).data).toMatchObject([{ title: "Opening hours", content: "Open 10 to 8.", status: "pending" }]); // Nothing is approved for them.
+  expect((await owner("GET", `/businesses/${data.business}/setup`)).data).toMatchObject({ approved: 0, pending: 1, tested: false, demo_token: data.demo_token, website: false, whatsapp: null, people: 1, described: true });
+  expect((await s.admin("POST", "/setup", form)).status).toBe(409); // The name is taken, and nothing was half created.
+  expect((await s.admin("POST", "/setup", { ...form, client_name: "" })).status).toBe(400);
+  expect((await s.sql`select 1 from studio.businesses where name = 'Bella'`)).toHaveLength(1);
 });

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { metaSignup } from "../supabase/functions/studio/messaging/signup.ts";
 import { draft, studio, text, whatsapp } from "./setup.ts";
 
 let s: Awaited<ReturnType<typeof studio>>;
@@ -74,7 +75,7 @@ test("when nobody knows if a reply arrived, it is not sent twice", async () => {
   await s.incoming(eib, whatsapp(EIB, text(id(), "x", person()))); await s.settle();
   await s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
   expect(await status("timeout test")).toBe("unconfirmed");
-  expect(s.state.sent).toHaveLength(1);
+  expect(s.state.sent.filter((c) => c.url.endsWith("/messages"))).toHaveLength(1);
   expect((await s.sql`select reason from studio.handovers order by created_at desc limit 1`)[0].reason).toBe("delivery_problem");
 });
 
@@ -180,4 +181,77 @@ test("switching a number on asks Meta to deliver its messages", async () => {
   expect((await s.admin("PATCH", path, { status: "active" })).status).toBe(200);
   expect(await status()).toBe("active");
   expect(s.state.sent.at(-1)!.url).toBe("https://graph.facebook.com/v26.0/777/subscribed_apps");
+});
+
+const worker = () => s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
+const number = (extra: object = {}) => Response.json({ display_phone_number: "+1 555", verified_name: "Test", quality_rating: "GREEN", ...extra });
+const token = (extra: object = {}) => Response.json({ data: { is_valid: true, expires_at: 0, scopes: ["whatsapp_business_messaging", "whatsapp_business_management"], ...extra } });
+
+test("the health of a number shows when its token ends, and the team hears about it once", async () => {
+  const id7 = await s.connect(s.eib, "70000007", "888");
+  await s.sql`update studio.channels set checked_at = now() where id <> ${id7}`;
+  const mine = async () => (await s.admin("GET", `/businesses/${s.eib}/channels`)).data.channels.find((c: any) => c.id === id7);
+  const due = async (...replies: Response[]) => { s.state.sent = []; s.state.emails = []; s.state.sendReplies = replies; await s.sql`update studio.channels set checked_at = null where id = ${id7}`; await worker(); };
+
+  await due(number(), token());
+  expect(s.state.sent[1]).toMatchObject({ url: expect.stringContaining("/debug_token?input_token=token-70000007"), headers: { authorization: "Bearer 888|meta-app-secret" } });
+  expect(await mine()).toMatchObject({ health: "ok", token_lasts: true, token_expires_at: null });
+  s.state.sent = []; await worker();
+  expect(s.state.sent).toHaveLength(0); // Not again within the hour.
+
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  await due(number(), token({ expires_at: soon }));
+  expect(await mine()).toMatchObject({ health: "warning", token_lasts: false, token_expires_at: new Date(soon * 1000).toISOString() });
+  expect(s.state.emails).toMatchObject([{ subject: "Eat in Budget: WhatsApp needs attention", text: expect.stringContaining("access token ends on") }]);
+  await due(number(), token({ expires_at: soon }));
+  expect(s.state.emails).toHaveLength(0);
+
+  await due(Response.json({ error: { code: 190, message: "Session has expired" } }, { status: 401 }));
+  expect(await mine()).toMatchObject({ health: "error", health_detail: expect.stringContaining("expired") });
+  expect((await s.admin("GET", "/overview")).data.businesses.find((b: any) => b.id === s.eib).whatsapp_problems).toBe(1);
+  await due(number(), token({ scopes: ["whatsapp_business_messaging"] }));
+  expect((await mine()).health_detail).toContain("whatsapp_business_management");
+  expect(JSON.stringify(await mine())).not.toContain("token-70000007");
+
+  await due(number(), token());
+  s.state.sendReplies = [Response.json({ error: { code: 190, message: "x" } }, { status: 401 })];
+  await s.incoming(id7, whatsapp("70000007", text(id(), "x", person()))); await s.settle();
+  expect((await s.sql`select health_ok from studio.channels where id = ${id7}`)[0].health_ok).not.toBeNull();
+  await s.admin("PATCH", `/businesses/${s.eib}/channels/${id7}`, { status: "inactive" });
+});
+
+test("the owner's own reply in the WhatsApp Business app silences the AI", async () => {
+  const from = person();
+  await s.incoming(eib, whatsapp(EIB, text(id(), "hello", from))); await s.settle();
+  const echo = { object: "whatsapp_business_account", entry: [{ id: "1", changes: [{ field: "smb_message_echoes", value: { metadata: { phone_number_id: EIB }, message_echoes: [{ from: "1555", to: from, id: "wamid.echo.1", type: "text", text: { body: "I will call you." } }] } }] }] };
+  await s.incoming(eib, echo); await s.incoming(eib, echo);
+  s.state.sent = [];
+  await s.incoming(eib, whatsapp(EIB, text(id(), "thanks", from))); await s.settle();
+  expect(s.state.sent).toHaveLength(0);
+  const rows = await s.sql`select m.author, m.body, c.status, c.assigned_to from studio.messages m join studio.conversations c on c.id = m.conversation_id join studio.contacts t on t.id = c.contact_id where t.external_id = ${from} and m.author = 'staff'`;
+  expect(rows).toMatchObject([{ body: "I will call you.", status: "human", assigned_to: "WhatsApp Business app" }]);
+});
+
+test("signup for a number on the WhatsApp Business app saves it switched off", async () => {
+  const path = `/businesses/${s.eib}/signup`;
+  const form = { code: "code-from-meta", waba_id: "999111" };
+  expect((await s.admin("POST", path, form)).status).toBe(409); // Not set up on the platform.
+  s.deps.signup = metaSignup("888", "platform-secret", "42", "v26.0", s.fetcher);
+  s.state.sendReplies = [Response.json({ access_token: "client-token" }), Response.json({ data: [{ id: "80000008", display_phone_number: "+92 300", is_on_biz_app: false }] })];
+  expect(await s.admin("POST", path, form)).toMatchObject({ status: 502, data: { error: expect.stringContaining("Meta listed 0") } });
+  s.state.sendReplies = [Response.json({ access_token: "client-token" }), Response.json({ data: [{ id: "80000008", display_phone_number: "+92 300", is_on_biz_app: true }] })];
+  const { data } = await s.admin("POST", path, form);
+  const row = async () => (await s.sql`select status, is_test, onboarding, app_id, waba_id from studio.channels where id = ${data.id}`)[0];
+  expect(await row()).toEqual({ status: "inactive", is_test: false, onboarding: "coexistence", app_id: "888", waba_id: "999111" });
+  expect((await s.admin("PATCH", `/businesses/${s.eib}/channels/${data.id}`, { status: "active" })).status).toBe(409); // Real numbers stay blocked.
+  expect(s.state.sent.some((c) => /register|deregister/.test(c.url))).toBe(false);
+
+  // The owner can end it from their phone.
+  await s.sql`update studio.channels set status = 'active' where id = ${data.id}`;
+  const removed = (account: string) => ({ object: "whatsapp_business_account", entry: [{ id: account, changes: [{ field: "account_update", value: { event: "PARTNER_REMOVED" } }] }] });
+  await s.incoming(eib, removed("999111"));
+  expect((await row()).status).toBe("active"); // Another app cannot switch it off.
+  await s.incoming(data.id, removed("999111"), "platform-secret");
+  expect((await row()).status).toBe("inactive");
+  s.deps.signup = null;
 });

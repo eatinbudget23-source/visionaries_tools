@@ -1,3 +1,4 @@
+import { expectedScript } from "./language.ts";
 import type { Business, Draft, Entry } from "./prompt.ts";
 
 /** Turns Urdu and Arabic digits into 0-9 and drops thousands separators. */
@@ -49,10 +50,12 @@ const sentences = (text: string) => text.split(/[.!?۔؟\n]+/);
 
 /**
  * Returns the reasons a reply must not be sent. An empty list means it passed.
- * `customerText` is all the customer wrote recently, `latest` only what is being answered.
+ * `customerText` is all the customer wrote recently, `latest` only what is being answered,
+ * and `language` the language of the chat before that.
+ * `tickets` lists the ticket numbers the reply may mention.
  */
 export function problemsWith(
-  draft: Draft, business: Business, entries: Entry[], customerText: string, latest = customerText,
+  draft: Draft, business: Business, entries: Entry[], customerText: string, latest = customerText, language = "", tickets = "",
 ): string[] {
   const problems: string[] = [];
   const cited = draft.used_entries.map((id) => entries[Number(/^K(\d+)$/.exec(id)?.[1] ?? 0) - 1]);
@@ -61,8 +64,9 @@ export function problemsWith(
   const reply = draft.reply;
 
   if (reply.length > 1500) problems.push("It is too long.");
-  if (URDU_SCRIPT.test(reply) !== URDU_SCRIPT.test(latest) && /\p{L}/u.test(latest)) {
-    problems.push("It is not in the customer's script.");
+  const script = expectedScript(latest, language);
+  if (script && /\p{L}/u.test(reply) && URDU_SCRIPT.test(reply) !== (script === "arabic")) {
+    problems.push(`It is not in the customer's language. Write it in ${script === "latin" ? "Latin" : "Arabic or Urdu"} script.`);
   }
 
   const allowed = `${business.links.map((l) => l.url).join(" ")} ${source}`.toLowerCase();
@@ -80,7 +84,7 @@ export function problemsWith(
   // repeat what the customer wrote, but a price, percentage or time limit may not.
   const body = normalizeDigits(withoutUrls).replace(/^\s*\d{1,2}[.)]\s/gm, "");
   const fromSource = numbersIn(source);
-  const fromCustomer = numbersIn(`${customerText} ${draft.order_number}`);
+  const fromCustomer = numbersIn(`${customerText} ${draft.order_number} ${tickets}`);
   for (const match of body.matchAll(/\d+(?:\.\d+)?/g)) {
     const value = Number(match[0]);
     if (fromSource.has(value)) continue;

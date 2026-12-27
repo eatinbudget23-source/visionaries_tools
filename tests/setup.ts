@@ -80,6 +80,7 @@ export async function studio(name: string) {
     db: connect(url, 6),
     ai: (provider) => (provider === "anthropic" || provider === "openai" ? ai : null),
     messaging: { meta: metaProvider("v26.0", fetcher), dialog360: dialog360Provider(fetcher) },
+    signup: null,
     verifyUser: async (token) => (token.includes("@") ? { id: uuidFor(token), email: token } : null),
     background: (work) => void background.push(work),
     sendEmail: async (email) => void state.emails.push(email),
@@ -105,7 +106,7 @@ export async function studio(name: string) {
   const admin = as("admin@test.example");
 
   return {
-    sql, deps, state, call, admin, agent: as("agent@test.example"), as,
+    sql, deps, state, fetcher, call, admin, agent: as("agent@test.example"), as,
     eib: businesses["eat-in-budget"], visionaries: businesses.visionaries,
     settle: async () => { while (background.length) await background.shift(); },
     async approve(business: string, title: string) {
@@ -118,6 +119,7 @@ export async function studio(name: string) {
         await admin("PUT", `/businesses/${business}/channels/${data.id}/secret`, { kind, value });
       }
       await admin("PATCH", `/businesses/${business}/channels/${data.id}`, { status: "active" });
+      await sql`update studio.channels set checked_at = now() where id = ${data.id}`; // Keeps the hourly check out of other tests.
       return data.id as string;
     },
     async incoming(channel: string, payload: unknown, secret = APP_SECRET) {

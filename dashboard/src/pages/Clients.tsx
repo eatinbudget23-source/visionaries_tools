@@ -36,7 +36,7 @@ export function Clients({ refresh }: { refresh: () => void }) {
   const planOptions = data?.plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>);
   return (
     <Page title="Clients and plans" intro="A client is one customer. Each client can own several agents and sees only those."
-      action={!adding && <button className="primary" onClick={() => setAdding(true)}>Add client</button>}>
+      action={!adding && <div className="row"><button onClick={() => setAdding(true)}>Add client only</button><a className="primary" href="#/new-client">Set up a client</a></div>}>
       {adding && (
         <div className="sheet pad">
           <Form label="Add client" onCancel={() => setAdding(false)} submit={async ({ name, plan_id }) => { await api("POST", "/clients", { name, plan_id }); await done(); }}>

@@ -4,7 +4,7 @@ import { DASHBOARD, draft, studio } from "./setup.ts";
 let s: Awaited<ReturnType<typeof studio>>;
 beforeAll(async () => { s = await studio("t_chat"); await s.approve(s.eib, "Free seller plan commission"); });
 afterAll(() => s.stop());
-beforeEach(() => { s.state.drafts = [draft()]; s.state.aiCalls = []; });
+beforeEach(async () => { s.state.drafts = [draft()]; s.state.aiCalls = []; await s.sql`delete from studio.rate_counters`; });
 
 const last = (r: { data: any }) => r.data.messages.at(-1);
 
@@ -46,21 +46,21 @@ test("an order request goes to the team while the AI answers other questions", a
     draft({ request_type: "refund", reply: "Thank you.", order_number: "9900" }),
   ];
   await chat.say("where is my order");
-  expect(last(await chat.say("7788")).body).toMatch(/^Thank you\.\n\nYour request about order 7788 has been sent to our support team/); // Even though the model did not ask for it.
+  expect(last(await chat.say("7788")).body).toMatch(/^Thank you\.\n\nYour request about order 7788 has been sent to our support team\. Your ticket number is T-\d+\./); // Even though the model did not ask for it.
   expect(await inbox()).toMatchObject({ reason: "order_status", order_number: "7788", status: "waiting", ai_paused: false });
 
   expect(last(await chat.say("I want to register")).body).toBe("Happy to help you register.");
-  expect(s.state.aiCalls.at(-1)!.messages[0].content).toContain("order_status, order 7788");
+  expect(s.state.aiCalls.at(-1)!.messages[0].content).toMatch(/T-\d+: order_status, order 7788, waiting for the team/);
   expect(last(await chat.say("any news on 7788?")).body).toBe("The team has it and will reply here."); // Not announced twice.
   await chat.say("refund 9900 please");
   await s.settle();
   const { id } = await inbox();
   const open = async () => (await s.agent("GET", `/businesses/${s.eib}/conversations/${id}`)).data.handovers.filter((h: any) => h.status !== "resolved");
   expect((await open()).map((h: any) => [h.reason, h.order_number])).toEqual([["refund", "9900"], ["order_status", "7788"]]);
-  expect(s.state.emails.map((e) => e.subject)).toEqual(["Eat in Budget: a customer needs your team (order status)", "Eat in Budget: a customer needs your team (refund)"]);
+  expect(s.state.emails.map((e) => e.subject)).toEqual([expect.stringMatching(/\(order status, T-\d+\)$/), expect.stringMatching(/\(refund, T-\d+\)$/)]);
   expect(s.state.emails[0].to).toEqual(["agent@test.example"]);
 
-  for (const h of await open()) await s.agent("POST", `/businesses/${s.eib}/conversations/${id}/done`, { request: h.id });
+  for (const h of await open()) await s.agent("POST", `/businesses/${s.eib}/tickets/${h.id}/resolve`, {});
   expect((await s.agent("GET", `/businesses/${s.eib}/conversations/${id}`)).data.conversation.status).toBe("open");
 });
 
@@ -209,4 +209,49 @@ test("a missing fact alerts the team while the AI goes on", async () => {
   const waiting = async () => (await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`)).data[0];
   expect(await waiting()).toMatchObject({ reason: "unanswered_question", status: "waiting", ai_paused: false });
 
+});
+
+test("a ticket has a number, a status the customer can ask for, and an outcome", async () => {
+  const chat = await s.chat(s.eib);
+  const tickets = async (show = "open") => (await s.agent("GET", `/businesses/${s.eib}/tickets?show=${show}`)).data.tickets;
+  s.state.drafts = [draft({ request_type: "refund", reply: "Shukriya.", order_number: "5150", language: "roman_ur" })];
+  expect(last(await chat.say("mera refund chahiye order 5150 ka")).body).toMatch(/ticket number T-\d+ hai/);
+  const ticket = (await tickets()).find((t: any) => t.order_number === "5150");
+  s.state.drafts = [draft({ request_type: "refund", reply: `Ticket T-${ticket.number} team ke paas hai.`, order_number: "5150", language: "roman_ur" })];
+  expect(last(await chat.say("mera ticket kahan hai?")).body).toBe(`Ticket T-${ticket.number} team ke paas hai.`); // A listed ticket number may be stated.
+
+  const path = `/businesses/${s.eib}/tickets/${ticket.id}`;
+  expect((await s.agent("POST", `${path}/resolve`, { note: "Rs 500 sent to your account.", tell: true })).data).toEqual({ ok: true, problem: "" });
+  expect(last(await chat.read()).body).toBe(`Aap ka ticket T-${ticket.number} resolve kar diya gaya hai. Agar koi baat baqi ho to yahin likh dein.\n\nRs 500 sent to your account.`);
+  expect((await tickets("resolved")).find((t: any) => t.id === ticket.id)).toMatchObject({ status: "resolved", handled_by: "agent@test.example", resolution: "Rs 500 sent to your account." });
+  expect((await s.agent("POST", `${path}/resolve`, {})).status).toBe(404);
+
+  // Asking about a resolved ticket opens nothing new. Saying that it is not solved does.
+  await chat.say("5150 ka ticket ho gaya kya?");
+  expect(s.state.aiCalls.at(-1)!.messages[0].content).toContain("order 5150, resolved by the team");
+  expect((await tickets()).filter((t: any) => t.order_number === "5150")).toHaveLength(0);
+  s.state.drafts = [draft({ request_type: "refund", reply: "Maazrat.", order_number: "5150", handover: true, language: "roman_ur" })];
+  await chat.say("paise nahi mile mujhe abhi tak");
+  const again = (await tickets()).find((t: any) => t.order_number === "5150");
+  expect(again.number).toBeGreaterThan(ticket.number);
+  expect((await s.agent("POST", `${path}/reopen`)).status).toBe(409);
+  await s.agent("POST", `/businesses/${s.eib}/tickets/${again.id}/resolve`, {});
+  expect((await s.agent("POST", `${path}/reopen`)).status).toBe(200);
+  expect((await s.sql`select status from studio.conversations where id = ${ticket.conversation_id}`)[0].status).toBe("waiting");
+  expect((await s.as("nobody@test.example")("GET", `/businesses/${s.eib}/tickets`)).status).toBe(403);
+});
+
+test("a short answer does not change the language of the chat", async () => {
+  const chat = await s.chat(s.eib);
+  s.state.drafts = [draft({ language: "ar", reply: "ما رقم طلبك؟" })];
+  await chat.say("أين طلبي؟");
+  s.state.drafts = [draft({ language: "en", reply: "You're welcome." }), draft({ language: "ar", reply: "على الرحب والسعة." })];
+  expect(last(await chat.say("ok")).body).toBe("على الرحب والسعة.");
+  expect(s.state.aiCalls.at(-1)!.messages[0].content).toContain('"language_so_far":"ar"');
+  // The notice follows the chat, although the model called a bare number English.
+  s.state.drafts = [draft({ language: "en", request_type: "order_status", order_number: "7788", reply: "شكرًا لك." })];
+  expect(last(await chat.say("7788")).body).toMatch(/رقم التذكرة T-\d+/);
+  s.state.drafts = [draft({ reply: "Yes, it is free." , used_entries: ["K1"] })];
+  expect(last(await chat.say("I would like to register as a seller")).body).toBe("Yes, it is free.");
+  expect((await s.sql`select language from studio.conversations order by created_at desc limit 1`)[0].language).toBe("en");
 });

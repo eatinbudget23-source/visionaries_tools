@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, useApi } from "../api.ts";
 import type { PageProps } from "../main.tsx";
+import { Resolve, type Ticket, TicketStatus } from "./Tickets.tsx";
 import { Action, Confirm, scriptClass, Loading, Page, Tag, when, words } from "../ui.tsx";
 
 interface Row {
@@ -10,15 +11,16 @@ interface Row {
 interface Talk {
   conversation: Row;
   messages: { id: string; seq: number; author: string; staff_email: string | null; direction: string; body: string; status: string; error: string | null; created_at: string; knowledge: string[] }[];
-  handovers: { id: string; reason: string; details: string; order_number: string; status: string; handled_by: string | null; created_at: string }[];
+  handovers: Ticket[];
 }
 
 const SOURCES: Record<string, string> = { meta: "WhatsApp", dialog360: "WhatsApp", demo: "Demo link", widget: "Website chat" };
 const who = (row: Row) => row.name || (row.phone ? `+${row.phone}` : "Visitor");
 
-export function Inbox({ business, manager, refresh }: PageProps) {
+export function Inbox({ business, manager, refresh, item }: PageProps) {
   const [waiting, setWaiting] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(item ?? null);
+  useEffect(() => { if (item) setOpen(item); }, [item]);
   const list = useApi<Row[]>(`/businesses/${business}/conversations${waiting ? "?filter=waiting" : ""}`, 8000);
   const changed = () => { void list.reload(); refresh(); };
   return (
@@ -74,8 +76,8 @@ function Conversation({ business, id, manager, changed, closed }: { business: st
         </div>
         {requests.map((h) => (
           <div className="notice row spread" key={h.id}>
-            <span><b>{words(h.reason)}{h.order_number && `, order ${h.order_number}`}.</b> {h.details}{h.handled_by && ` Taken by ${h.handled_by}.`}</span>
-            <Action run={act("done", { request: h.id })}>Mark as done</Action>
+            <span><b>T-{h.number}, {words(h.reason).toLowerCase()}{h.order_number && `, order ${h.order_number}`}</b> <TicketStatus ticket={h} /> {h.details}{h.handled_by && ` Taken by ${h.handled_by}.`}</span>
+            <Resolve business={business} ticket={h} done={async () => { await reload(); changed(); }} />
           </div>
         ))}
         {requests.length > 0 && !c.ai_paused && <small>The AI still answers other questions in this chat. Take over to stop it.</small>}

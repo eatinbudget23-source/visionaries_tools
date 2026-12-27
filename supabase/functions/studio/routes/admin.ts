@@ -3,6 +3,9 @@ import { randomToken } from "../crypto.ts";
 import { isUniqueViolation, type Tx } from "../db.ts";
 import { type Deps, logError } from "../deps.ts";
 import { HttpError, json, readJson } from "../http.ts";
+import { type ChannelRow, accountOf, checkChannel, healthState } from "../engine/health.ts";
+import { STARTER_FACTS, TEMPLATES } from "../engine/templates.ts";
+import { ticketName } from "../engine/tickets.ts";
 import { loadSecrets, recordMessageCost, recordSend } from "../engine/channels.ts";
 import { enqueueReply } from "../engine/jobs.ts";
 import { drainJobs } from "../engine/reply.ts";
@@ -139,6 +142,7 @@ const overview: Handler = ({ deps, staff }) =>
       select b.id, b.name, b.slug, c.name as client, b.client_id, ${staff.role === "admin" ? tx`'admin'` : tx`(select m.role from studio.members m where m.client_id = b.client_id and m.email = ${staff.email})`} as level, b.status, b.ai_paused, b.ai_provider, b.ai_model, b.monthly_limit_usd::float8,
         (select count(distinct h.conversation_id)::int from studio.handovers h where h.business_id = b.id and h.status <> 'resolved') as waiting,
         (select count(*)::int from studio.handovers h where h.business_id = b.id and h.status <> 'resolved') as open_requests,
+        (select count(*)::int from studio.channels c where c.business_id = b.id and c.status = 'active' and ${healthState(tx)} in ('warning', 'error')) as whatsapp_problems,
         (select count(*)::int from studio.conversations c where c.business_id = b.id and c.last_message_at > now() - interval '7 days') as conversations_7d,
         (select count(*)::int from studio.leads l where l.business_id = b.id and l.status = 'qualified') as qualified_leads,
         (select count(*)::int from studio.knowledge_entries k where k.business_id = b.id and k.status = 'pending') as pending_knowledge,
@@ -164,7 +168,8 @@ const system: Handler = ({ deps }) =>
         (select count(*)::int from studio.jobs where status = 'queued' and run_after < now() - interval '5 minutes') as late_replies,
         (select count(*)::int from studio.jobs where status = 'failed' and updated_at > now() - interval '24 hours') as failed_replies,
         (select count(*)::int from studio.messages where status in ('failed', 'unconfirmed') and created_at > now() - interval '24 hours') as undelivered,
-        (select count(*)::int from studio.channels where status = 'active') as active_channels`)[0],
+        (select count(*)::int from studio.channels where status = 'active') as active_channels,
+        (select count(*)::int from studio.channels c where status = 'active' and ${healthState(tx)} in ('warning', 'error')) as channel_problems`)[0],
     },
     errors: await tx`
       select e.id::int, e.source, e.message, e.created_at, b.name as business from studio.error_log e
@@ -220,8 +225,8 @@ const savePlan: Handler = async (call) => {
 };
 
 /** Adds, changes or removes a person. A first password is returned once, only for a new sign-in. */
-async function setMember(call: Call, clientId: string): Promise<{ password: string | null }> {
-  const person = await body(call, memberFields);
+async function setMember(call: Call, clientId: string, given?: z.infer<typeof memberFields>): Promise<{ password: string | null }> {
+  const person = given ?? (await body(call, memberFields));
   const manager = call.level !== "admin";
   await call.deps.db.system(async (tx) => {
     const [current] = await tx`select role from studio.members where client_id = ${clientId} and email = ${person.email}`;
@@ -260,6 +265,81 @@ const createBusiness: Handler = async (call) => {
     return row;
   });
 };
+
+const setupFields = z.object({
+  client_id: z.uuid().nullable().default(null),
+  client_name: z.string().trim().max(120).default(""),
+  plan_id: z.string().max(40).optional(),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(2000).default(""),
+  greeting: z.string().trim().max(500).default(""),
+  template: z.enum(Object.keys(TEMPLATES) as [keyof typeof TEMPLATES]),
+  website: url.or(z.literal("")).default(""),
+  facts: z.partialRecord(z.enum(Object.keys(STARTER_FACTS) as [keyof typeof STARTER_FACTS]), z.string().trim().max(4000)).default({}),
+  manager_email: email.or(z.literal("")).default(""),
+}).refine((v) => v.client_id || v.client_name, { message: "Choose a client or name a new one", path: ["client_name"] });
+
+/** Sets up a client in one step: the client, its agent, first facts for approval, a private demo link and the manager's sign-in. */
+const setUpClient: Handler = async (call) => {
+  const v = await body(call, setupFields);
+  const { label: _, ...template } = TEMPLATES[v.template];
+  const created = await call.deps.db.system(async (tx) => {
+    const client = v.client_id ?? (await tx`insert into studio.clients ${tx({ name: v.client_name, ...(v.plan_id ? { plan_id: v.plan_id } : {}) })} returning id`)[0].id;
+    const plan = found((await tx`select c.status, p.name, p.max_agents, (select count(*)::int from studio.businesses b where b.client_id = c.id) as used
+      from studio.clients c join studio.plans p on p.id = c.plan_id where c.id = ${client} for update of c`)[0]);
+    if (plan.status !== "active") throw new HttpError(409, "This client is inactive");
+    if (plan.used >= plan.max_agents) throw new HttpError(409, `The ${plan.name} plan allows ${plan.max_agents} agents`);
+    // The most economical model with a saved key. It can be changed under Agent settings.
+    const models = await tx`select provider, model from studio.ai_models where active order by output_usd, provider desc`;
+    const model = models.find((m) => call.deps.ai(m.provider)) ?? models[0];
+    const slug = `${v.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 45) || "agent"}-${randomToken(6).toLowerCase().replace(/[^a-z0-9]/g, "0").slice(0, 6)}`;
+    const [business] = await tx`insert into studio.businesses ${tx(columns(tx, {
+      client_id: client, name: v.name, slug, description: v.description, greeting: v.greeting || "Hello! How can I help you today?", ...template,
+      links: v.website ? [{ label: "Website", url: v.website }] : [], ai_provider: model.provider, ai_model: model.model,
+    }))} returning id`;
+    for (const [key, content] of Object.entries(v.facts)) {
+      const { topic, title } = STARTER_FACTS[key as keyof typeof STARTER_FACTS];
+      if (content) await tx`insert into studio.knowledge_entries ${tx({ business_id: business.id, topic, title, content, source: "Client setup form", status: "pending", created_by: call.staff.email })}`;
+    }
+    const [link] = await tx`insert into studio.web_links ${tx({ business_id: business.id, kind: "demo", label: "Test chat", token: randomToken() })} returning token`;
+    await audit(tx, { ...call, business: business.id }, "client.set_up", v.client_name || v.name);
+    return { business: business.id as string, client: client as string, demo_token: link.token as string };
+  });
+  // The client exists by now, so a problem with the sign-in must not look like a failed setup.
+  let password: string | null = null, problem = "";
+  if (v.manager_email) {
+    try {
+      ({ password } = await setMember(call, created.client, { email: v.manager_email, role: "manager" }));
+    } catch (error) {
+      problem = error instanceof HttpError ? error.message : "The manager's sign-in could not be created. Add them on the Team page.";
+      if (!(error instanceof HttpError)) await logError(call.deps.db, created.business, "setup", error);
+    }
+  }
+  return { ...created, password, problem };
+};
+
+const setupOptions: Handler = async () => ({
+  templates: Object.entries(TEMPLATES).map(([key, t]) => ({ key, label: t.label })),
+  facts: Object.entries(STARTER_FACTS).map(([key, f]) => ({ key, title: f.title })),
+});
+
+/** What is still missing before this agent can serve customers. */
+const setupProgress: Handler = (call) =>
+  tenant(call, async (tx) => {
+    const [row] = await tx`
+      select b.status, b.ai_provider, b.description <> '' as described, b.resume_after_minutes, cardinality(b.alert_emails) as alert_emails,
+        (select count(*)::int from studio.knowledge_entries where status = 'approved') as approved,
+        (select count(*)::int from studio.knowledge_entries where status in ('pending', 'draft')) as pending,
+        exists (select 1 from studio.messages where author = 'ai') as tested,
+        (select token from studio.web_links where kind = 'demo' and active and (expires_at is null or expires_at > now()) order by created_at limit 1) as demo_token,
+        exists (select 1 from studio.web_links where kind = 'widget' and active) as website,
+        (select ${healthState(tx)} from studio.channels c where status = 'active' order by created_at limit 1) as whatsapp,
+        exists (select 1 from studio.channels) as whatsapp_started
+      from studio.businesses b`;
+    const client = await tx`select client_id from studio.businesses`;
+    const [{ people }] = await call.deps.db.system((sys) => sys`select count(*)::int as people from studio.members where client_id = ${client[0].client_id}`);
+    return { ...row, people, ai_key: !!call.deps.ai(row.ai_provider) };
+  });
 
 const getBusiness: Handler = (call) =>
   tenant(call, async (tx) => found((await tx`select *, monthly_limit_usd::float8 as monthly_limit_usd from studio.businesses`)[0]));
@@ -360,7 +440,7 @@ const getConversation: Handler = (call) =>
       select * from (select id, seq::int as seq, direction, author, staff_email, body, status, error, created_at,
         array(select k.title from studio.knowledge_entries k where k.id = any(m.knowledge_ids)) as knowledge
       from studio.messages m where conversation_id = ${call.id} order by seq desc limit 200) x order by seq`,
-    handovers: await tx`select id, reason, details, order_number, status, handled_by, created_at, resolved_at
+    handovers: await tx`select id, number, resolution, reason, details, order_number, status, handled_by, created_at, resolved_at
       from studio.handovers where conversation_id = ${call.id} order by created_at desc limit 20`,
   }));
 
@@ -451,17 +531,60 @@ const handBack: Handler = async (call) => {
   return { ok: true };
 };
 
-/** Marks one request as dealt with. */
-const finishRequest: Handler = async (call) => {
-  const { request } = await body(call, z.object({ request: z.uuid() }));
-  return tenant(call, async (tx) => {
-    found((await tx`update studio.handovers set status = 'resolved', resolved_at = now(), handled_by = ${call.staff.email}
-      where id = ${request} and conversation_id = ${call.id} and status <> 'resolved' returning id`)[0]);
-    await tx`update studio.conversations c set status = 'open' where id = ${call.id} and status = 'waiting'
+const RESOLVED = {
+  en: (ticket: string) => `Your ticket ${ticket} has been marked as resolved. If something is still open, just write to us here.`,
+  ur: (ticket: string) => `آپ کا ٹکٹ ${ticket} حل شدہ قرار دے دیا گیا ہے۔ اگر کوئی بات باقی ہو تو ہمیں یہیں لکھیں۔`,
+  ar: (ticket: string) => `تم إغلاق تذكرتك ${ticket} بعد معالجتها. إذا بقي أي شيء، فاكتب لنا هنا.`,
+  roman_ur: (ticket: string) => `Aap ka ticket ${ticket} resolve kar diya gaya hai. Agar koi baat baqi ho to yahin likh dein.`,
+};
+
+/** Resolves one ticket. With `tell`, the customer gets a short message in their language, plus the note. */
+const resolveTicket: Handler = async (call) => {
+  const { note, tell } = await body(call, z.object({ note: z.string().trim().max(1000).default(""), tell: z.boolean().default(false) }));
+  const { target, text, messageId, chat } = await tenant(call, async (tx) => {
+    const ticket = found((await tx`select conversation_id, number from studio.handovers where id = ${call.id} and status <> 'resolved'`)[0]);
+    const chat: Call = { ...call, id: ticket.conversation_id };
+    const target = await lockTarget(tx, chat);
+    if (tell && !target.can_write) throw new HttpError(409, "WhatsApp only allows free replies within 24 hours of the customer's last message. Resolve it without telling the customer.");
+    await tx`update studio.handovers set status = 'resolved', resolved_at = now(), handled_by = ${call.staff.email}, resolution = ${note} where id = ${call.id}`;
+    await tx`update studio.conversations c set status = 'open' where id = ${chat.id} and status = 'waiting'
       and not exists (select 1 from studio.handovers h where h.conversation_id = c.id and h.status <> 'resolved')`;
-    await audit(tx, call, "request.done", request);
+    await audit(tx, call, "ticket.resolve", ticketName(ticket.number));
+    const text = [(RESOLVED[target.language as keyof typeof RESOLVED] ?? RESOLVED.en)(ticketName(ticket.number)), note].filter(Boolean).join("\n\n");
+    return { target, text, chat, messageId: tell ? await addMessage(tx, chat, target, "system", text) : null };
+  });
+  const result = messageId ? await deliver(chat, target, messageId, text) : null;
+  return { ok: true, problem: result && !result.ok ? "Resolved, but WhatsApp did not deliver the message to the customer." : "" };
+};
+
+const reopenTicket: Handler = (call) =>
+  tenant(call, async (tx) => {
+    const ticket = found((await tx`select conversation_id, number, reason, order_number from studio.handovers where id = ${call.id} and status = 'resolved'`)[0]);
+    const { status } = await lockTarget(tx, { ...call, id: ticket.conversation_id });
+    const [same] = await tx`select number from studio.handovers where conversation_id = ${ticket.conversation_id} and reason = ${ticket.reason}
+      and order_number = ${ticket.order_number} and status <> 'resolved'`;
+    if (same) throw new HttpError(409, `The same request is already open as ${ticketName(same.number)}`);
+    await tx`update studio.handovers set status = 'open', resolved_at = null, handled_by = null where id = ${call.id}`;
+    if (status !== "human") await tx`update studio.conversations set status = 'waiting' where id = ${ticket.conversation_id}`;
+    await audit(tx, call, "ticket.reopen", ticketName(ticket.number));
     return { ok: true };
   });
+
+const listTickets: Handler = (call) => {
+  const show = call.query.get("show") ?? "open";
+  return tenant(call, async (tx) => ({
+    tickets: await tx`
+      select h.id, h.number, h.reason, h.details, h.order_number, h.status, h.handled_by, h.resolution, h.created_at, h.resolved_at,
+        h.conversation_id, ct.name, case when ct.kind = 'whatsapp' then ct.external_id else '' end as phone
+      from studio.handovers h join studio.conversations c on c.id = h.conversation_id join studio.contacts ct on ct.id = c.contact_id
+      where ${show} = 'all' or (h.status = 'resolved') = (${show} = 'resolved')
+      order by case when h.status <> 'resolved' then h.created_at end nulls last, h.resolved_at desc limit 300`,
+    counts: (await tx`
+      select count(*) filter (where status = 'open')::int as open, count(*) filter (where status = 'taken')::int as taken,
+        count(*) filter (where resolved_at > now() - interval '30 days')::int as resolved_30d,
+        (extract(epoch from percentile_cont(0.5) within group (order by resolved_at - created_at) filter (where resolved_at > now() - interval '30 days')) / 60)::int as usual_minutes
+      from studio.handovers`)[0],
+  }));
 };
 
 const closeConversation: Handler = (call) =>
@@ -512,8 +635,18 @@ const updateLead: Handler = async (call) => {
 
 const listChannels: Handler = async (call) => {
   const rows = await tenant(call, (tx) => tx`
-    select c.*, array(select s.kind from studio.channel_secrets s where s.channel_id = c.id order by s.kind) as secrets_set from studio.channels c order by created_at`);
-  return rows.map((row) => ({ ...row, secrets_needed: call.deps.messaging[row.provider].requiredSecrets }));
+    select c.*, ${healthState(tx)} as health, array(select s.kind from studio.channel_secrets s where s.channel_id = c.id order by s.kind) as secrets_set,
+      (select max(v.last_customer_at) from studio.conversations v where v.channel_id = c.id) as last_received_at,
+      (select max(m.created_at) from studio.messages m join studio.conversations v on v.id = m.conversation_id
+        where v.channel_id = c.id and m.direction = 'out' and m.status in ('delivered', 'read')) as last_delivered_at,
+      (select count(*)::int from studio.messages m join studio.conversations v on v.id = m.conversation_id
+        where v.channel_id = c.id and m.status in ('failed', 'unconfirmed') and m.created_at > now() - interval '24 hours') as undelivered_24h
+    from studio.channels c order by created_at`);
+  const signup = call.deps.signup;
+  return {
+    channels: rows.map((row) => ({ ...row, secrets_needed: call.deps.messaging[row.provider].requiredSecrets })),
+    signup: signup && { app_id: signup.appId, config_id: signup.configId, graph_version: signup.graphVersion },
+  };
 };
 
 const createChannel: Handler = async (call) => {
@@ -527,23 +660,23 @@ const createChannel: Handler = async (call) => {
 
 const loadChannel = (call: Call) =>
   tenant(call, async (tx) => {
-    const channel = found((await tx`select provider, phone_number_id, waba_id, is_test from studio.channels where id = ${call.id}`)[0]);
+    const channel = found((await tx<(ChannelRow & { is_test: boolean })[]>`select * from studio.channels where id = ${call.id}`)[0]);
     const provider = call.deps.messaging[channel.provider];
-    return { channel, provider, account: { phoneNumberId: channel.phone_number_id, accountId: channel.waba_id }, secrets: await loadSecrets(tx, call.id, provider) };
+    return { channel, provider, secrets: await loadSecrets(tx, call.id, provider) };
   });
 
 const updateChannel: Handler = async (call) => {
   const { status } = await body(call, z.object({ status: z.enum(["active", "inactive"]) }));
   if (status === "active") {
-    const { channel, provider, account, secrets } = await loadChannel(call);
+    const { channel, provider, secrets } = await loadChannel(call);
     if (!channel.is_test && !call.deps.settings.whatsappProduction) throw new HttpError(409, "Real WhatsApp numbers are switched off until Meta's approvals are in place. Use a test number.");
     const missing = provider.requiredSecrets.filter((kind) => !secrets[kind]);
     if (missing.length) throw new HttpError(409, `Add these first: ${missing.join(", ").replaceAll("_", " ")}`);
-    const subscribed = await provider.subscribe?.(account, secrets);
+    const subscribed = await provider.subscribe?.(accountOf(channel), secrets);
     if (subscribed && !subscribed.ok) throw new HttpError(409, `The number stays off. ${subscribed.detail}`);
   }
   return tenant(call, async (tx) => {
-    found((await tx`update studio.channels set status = ${status} where id = ${call.id} returning id`)[0]);
+    found((await tx`update studio.channels set status = ${status}, checked_at = null where id = ${call.id} returning id`)[0]);
     await audit(tx, call, `channel.${status}`, call.id);
     return { ok: true };
   });
@@ -555,15 +688,34 @@ const setSecret: Handler = async (call) => {
     const channel = found((await tx`select provider from studio.channels where id = ${call.id}`)[0]);
     if (!call.deps.messaging[channel.provider].requiredSecrets.includes(kind)) throw new HttpError(400, "This provider does not use that credential");
     await tx`select studio.set_channel_secret(${call.id}, ${kind}, ${value})`;
+    await tx`update studio.channels set checked_at = null where id = ${call.id}`; // The next check runs within a minute.
     await audit(tx, call, "channel.set_secret", kind); // The value itself is never logged or returned.
     return { ok: true };
   });
 };
 
-const checkChannel: Handler = async (call) => {
-  const { provider, account, secrets } = await loadChannel(call);
-  if (!provider.check) return { ok: false, detail: "This provider has no connection check. Send a test message instead." };
-  return provider.check(account, secrets);
+const checkNow: Handler = async (call) => {
+  const { ok, detail } = await checkChannel(call.deps, (await loadChannel(call)).channel);
+  return { ok, detail };
+};
+
+/** Finishes Meta's signup window for a number that stays on the WhatsApp Business app. The number starts switched off. */
+const signUp: Handler = async (call) => {
+  const { code, waba_id } = await body(call, z.object({ code: z.string().min(10).max(2000), waba_id: z.string().regex(/^[0-9]{5,40}$/) }));
+  if (!call.deps.signup) throw new HttpError(409, "Meta's signup is not available yet");
+  const result = await call.deps.signup.connect(code, waba_id);
+  if (!result.ok) throw new HttpError(502, result.detail);
+  return tenant(call, async (tx) => {
+    const [row] = await tx`insert into studio.channels ${tx({
+      business_id: call.business, provider: "meta", phone_number_id: result.phoneNumberId, display_number: result.displayNumber,
+      app_id: call.deps.signup!.appId, waba_id, is_test: false, onboarding: "coexistence",
+    })} returning id`;
+    for (const [kind, value] of Object.entries({ access_token: result.accessToken, app_secret: result.appSecret, verify_token: randomToken() })) {
+      await tx`select studio.set_channel_secret(${row.id}, ${kind}, ${value})`;
+    }
+    await audit(tx, call, "channel.create", `coexistence ${result.phoneNumberId}`);
+    return row;
+  });
 };
 
 // Demo links and widget --------------------------------------------------------------------
@@ -629,6 +781,9 @@ const ROUTES: [method: string, path: string, level: Level, handler: Handler][] =
   ["PUT", "/clients/:id/people", "admin", (call) => setMember(call, call.id)],
   ["PUT", "/plans", "admin", savePlan],
   ["POST", "/businesses", "admin", createBusiness],
+  ["GET", "/setup", "admin", setupOptions],
+  ["POST", "/setup", "admin", setUpClient],
+  ["GET", `${B}/setup`, "agent", setupProgress],
   ["GET", B, "agent", getBusiness],
   ["PATCH", B, "manager", updateBusiness],
   ["GET", `${B}/team`, "manager", listTeam],
@@ -641,17 +796,20 @@ const ROUTES: [method: string, path: string, level: Level, handler: Handler][] =
   ["GET", `${B}/conversations/:id`, "agent", getConversation],
   ["POST", `${B}/conversations/:id/take-over`, "agent", takeOver],
   ["POST", `${B}/conversations/:id/resume`, "agent", handBack],
-  ["POST", `${B}/conversations/:id/done`, "agent", finishRequest],
   ["POST", `${B}/conversations/:id/close`, "agent", closeConversation],
   ["POST", `${B}/conversations/:id/reply`, "agent", staffReply],
   ["DELETE", `${B}/conversations/:id`, "manager", deleteConversation],
+  ["GET", `${B}/tickets`, "agent", listTickets],
+  ["POST", `${B}/tickets/:id/resolve`, "agent", resolveTicket],
+  ["POST", `${B}/tickets/:id/reopen`, "agent", reopenTicket],
   ["GET", `${B}/leads`, "agent", listLeads],
   ["PATCH", `${B}/leads/:id`, "agent", updateLead],
   ["GET", `${B}/channels`, "manager", listChannels],
   ["POST", `${B}/channels`, "admin", createChannel],
   ["PATCH", `${B}/channels/:id`, "admin", updateChannel],
   ["PUT", `${B}/channels/:id/secret`, "admin", setSecret],
-  ["POST", `${B}/channels/:id/check`, "manager", checkChannel],
+  ["POST", `${B}/channels/:id/check`, "manager", checkNow],
+  ["POST", `${B}/signup`, "admin", signUp],
   ["GET", `${B}/links`, "agent", listLinks],
   ["POST", `${B}/links`, "manager", createLink],
   ["PATCH", `${B}/links/:id`, "manager", updateLink],
