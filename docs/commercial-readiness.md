@@ -10,7 +10,7 @@
 | Deletion on request | A manager can erase one customer's chat and lead | Export of a customer's data |
 | Backups | None on Supabase's free plan | A plan with daily backups before real customer data |
 | Test and production | One Supabase project for testing | A second project for production, with its own keys |
-| Alerts | Dashboard only | Email alerts for handovers and errors |
+| Alerts | New requests: dashboard, and email once a Resend key and a sender address (`ALERT_EMAIL_FROM`) are set | Alerts for errors |
 | Billing | Plans set limits. Nothing is charged | A payment provider, when you decide to sell |
 
 ## What the legal texts must cover

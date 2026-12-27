@@ -63,7 +63,7 @@ Never commit a secret key.
 
 ### Limits to know about
 
-- Staff see handovers in the dashboard only. There are no email or phone alerts yet.
+- New requests alert staff in the open dashboard. Email alerts start once `RESEND_API_KEY` is set as a function secret. There are no phone alerts yet.
 - Images, voice notes and files are not opened. The assistant knows only that one was sent.
 - The AI cannot see orders or calendars, so orders and bookings always go to a person.
 - The 360dialog connector is optional and has never run against a real 360dialog account.

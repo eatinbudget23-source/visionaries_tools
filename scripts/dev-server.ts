@@ -41,8 +41,9 @@ const deps: Deps = {
   ])),
   verifyUser: async (email) => ({ id: createHash("md5").update(email).digest("hex").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"), email }),
   createLogin: async () => "local-only",
+  sendEmail: async (email) => console.log("Email", email),
   background: (work) => void work,
-  settings: { dashboardOrigins: [process.env.DASHBOARD_ORIGIN ?? "http://localhost:5173"], whatsappProduction: false, platformLimitUsd: 10, debounceMs: 1000 },
+  settings: { dashboardOrigins: [process.env.DASHBOARD_ORIGIN ?? "http://localhost:5173"], dashboardUrl: "http://localhost:5173/", whatsappProduction: false, platformLimitUsd: 10, debounceMs: 1000 },
 };
 
 createServer(async (req, res) => {

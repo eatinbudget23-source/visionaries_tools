@@ -7,6 +7,7 @@ import { Account } from "./pages/Account.tsx";
 import { Agent, NewAgent } from "./pages/Agent.tsx";
 import { Clients } from "./pages/Clients.tsx";
 import { Home } from "./pages/Home.tsx";
+import { alertsSaved, useAlerts } from "./alerts.tsx";
 import { Inbox } from "./pages/Inbox.tsx";
 import { Integrations } from "./pages/Integrations.tsx";
 import { Knowledge } from "./pages/Knowledge.tsx";
@@ -46,7 +47,9 @@ function useRoute(): string[] {
 
 function App({ staff, leave }: { staff: Staff; leave: () => void }) {
   const [first, second] = useRoute();
-  const { data, error, reload } = useApi<Overview>("/overview", 20_000);
+  const [background, setBackground] = useState(alertsSaved);
+  const { data, error, reload } = useApi<Overview>("/overview", 20_000, background);
+  const alerts = useAlerts(data?.businesses.reduce((sum, b) => sum + b.open_requests, 0));
   const admin = staff.role === "admin";
   const businesses = data?.businesses ?? [];
   const business = businesses.find((b) => b.id === first);
@@ -74,7 +77,7 @@ function App({ staff, leave }: { staff: Staff; leave: () => void }) {
             {label}{key === "inbox" && business.waiting > 0 && <span className="count">{business.waiting}</span>}
           </a>
         ))}
-        <div className="foot">{staff.email}<br /><a href="#/account">Change password</a><button onClick={async () => { await signOut(); leave(); }}>Sign out</button></div>
+        <div className="foot"><button aria-pressed={alerts.on} onClick={async () => { await alerts.toggle(); setBackground(alertsSaved()); }}>{alerts.on ? "Turn off alerts" : "Turn on sound and pop-up alerts"}</button><br />{staff.email}<br /><a href="#/account">Change password</a><button onClick={async () => { await signOut(); leave(); }}>Sign out</button></div>
       </nav>
       {!data ? <main className="page"><Loading error={error} /></main>
         : first === "new" && admin ? <NewAgent done={async (id) => { await reload(); location.hash = `/${id}/agent`; }} />

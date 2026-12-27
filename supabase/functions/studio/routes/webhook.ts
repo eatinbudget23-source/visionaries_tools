@@ -96,17 +96,17 @@ async function saveInbound(tx: Tx, channel: Channel, message: InboundMessage, de
     insert into studio.conversations as c (business_id, contact_id, channel_id) values (${business}, ${contact.id}, ${channel.id})
     on conflict (channel_id, contact_id) where channel_id is not null do update set updated_at = now()
     returning id, ai_paused, (select ai_paused or status <> 'active' from studio.businesses) as business_paused`;
+  // Meta requires opt-out requests to be respected.
+  const optOut = /^\s*(stop|unsubscribe)\s*[.!]?\s*$/i.test(message.text);
   const [saved] = await tx`
-    insert into studio.messages (business_id, conversation_id, direction, author, kind, body, provider_message_id)
-    values (${business}, ${conversation.id}, 'in', 'customer', ${message.kind}, ${message.text}, ${message.id})
+    insert into studio.messages (business_id, conversation_id, direction, author, kind, body, provider_message_id, answered)
+    values (${business}, ${conversation.id}, 'in', 'customer', ${message.kind}, ${message.text}, ${message.id}, ${optOut})
     on conflict (business_id, provider_message_id) do nothing returning id`;
   if (!saved) return false;
 
-  // Meta requires opt-out requests to be respected.
-  const optOut = /^\s*(stop|unsubscribe)\s*[.!]?\s*$/i.test(message.text);
   await tx`
     update studio.conversations set last_customer_at = now(), last_message_at = now(),
-      ai_paused = ai_paused or ${optOut},
+      ai_paused = ai_paused or ${optOut}, opted_out = opted_out or ${optOut},
       status = case when ${optOut} then 'closed' when status = 'closed' then ${conversation.ai_paused ? "waiting" : "open"} else status end
     where id = ${conversation.id}`;
   if (optOut || conversation.ai_paused || conversation.business_paused) return false;

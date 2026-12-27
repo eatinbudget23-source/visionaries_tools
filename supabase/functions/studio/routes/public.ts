@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { randomToken, sha256 } from "../crypto.ts";
 import type { Tx } from "../db.ts";
-import type { Deps } from "../deps.ts";
+import { type Deps, logError } from "../deps.ts";
 import { HttpError, json, readJson } from "../http.ts";
+import { alertTeam } from "../engine/alerts.ts";
 import { claimJob, enqueueReply } from "../engine/jobs.ts";
 import { runJob } from "../engine/reply.ts";
 
@@ -154,6 +155,7 @@ async function send(req: Request, deps: Deps, origin: string): Promise<Response>
   if (!waiting) {
     const job = await claimJob(deps.db, chat.conversation_id);
     if (job) await runJob(deps, job);
+    deps.background(alertTeam(deps).catch((error) => logError(deps.db, chat.business_id, "alert", error)));
   }
   return list(req, deps, origin);
 }

@@ -98,6 +98,8 @@ function Settings({ data, models, admin, manager, reload }: { data: Business; mo
       <fieldset disabled={!manager} className="sheet pad">
         <Form label="Save changes" submit={(v) => patch({
           name: v.name, description: v.description, tone: v.tone, greeting: v.greeting, retention_days: Number(v.retention_days),
+          resume_after_minutes: v.resume_after_minutes ? Number(v.resume_after_minutes) : null,
+          alert_emails: v.alert_emails.split(/[\s,;]+/).filter(Boolean),
           ...(admin ? { ...splitModel(v.model), ai_effort: v.ai_effort, monthly_limit_usd: Number(v.monthly_limit_usd) } : {}), intents, lead_fields: fields, links,
         })}>
           <Field label="Agent name"><input name="name" defaultValue={data.name} maxLength={120} required /></Field>
@@ -105,6 +107,16 @@ function Settings({ data, models, admin, manager, reload }: { data: Business; mo
           <div className="two">
             <Field label="Greeting"><textarea name="greeting" defaultValue={data.greeting} maxLength={500} dir="auto" /></Field>
             <Field label="Tone"><textarea name="tone" defaultValue={data.tone} maxLength={500} /></Field>
+          </div>
+          <div className="two">
+            <Field label="Give a chat back to the AI after staff are inactive for" hint="The AI then answers what the customer wrote meanwhile. Requests for the team stay open.">
+              <select name="resume_after_minutes" defaultValue={data.resume_after_minutes ?? ""}>
+                {[...new Set([null, 15, 30, 60, 120, 240, 480, 1440, data.resume_after_minutes])].map((m) => <option key={m ?? 0} value={m ?? ""}>{m === null ? "Never, staff do it" : m % 60 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`}</option>)}
+              </select>
+            </Field>
+            <Field label="Email alerts for new requests to" hint="Separate addresses with commas. Leave empty to email everyone on this client's team.">
+              <textarea name="alert_emails" defaultValue={data.alert_emails.join(", ")} />
+            </Field>
           </div>
           <Field label="Keep chats for this many days" hint="Older chats, their messages and leads are deleted every night."><input name="retention_days" type="number" min="7" max="3650" defaultValue={data.retention_days} required /></Field>
           {admin && <div className="two">

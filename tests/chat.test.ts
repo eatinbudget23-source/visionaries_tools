@@ -29,33 +29,83 @@ test("a reply that breaks the rules is rewritten once, then handed to staff", as
   s.state.drafts = [draft({ reply: "Your refund is approved." })];
   const reply = await chat.say("mujhe refund chahiye, kab hai?");
   expect(last(reply).body).toMatch(/Hamari team/);
-  expect(reply.data.with_team).toBe(true);
+  expect(reply.data.with_team).toBe(false);
   const [handover] = await s.sql`select reason from studio.handovers order by created_at desc limit 1`;
   expect(handover.reason).toBe("answer_not_verified");
 });
 
-test("an order question is handed over once the order number is known", async () => {
+test("an order request goes to the team while the AI answers other questions", async () => {
+  s.state.emails = [];
   const chat = await s.chat(s.eib);
+  const inbox = async () => (await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`)).data[0];
   s.state.drafts = [
     draft({ request_type: "order_status", reply: "Please share your order number." }),
-    draft({ request_type: "order_status", reply: "Thanks, our team will check order 7788.", order_number: "7788" }),
+    draft({ request_type: "order_status", reply: "Thank you.", order_number: "7788" }),
+    draft({ request_type: "seller_registration", reply: "Happy to help you register.", order_number: "7788" }),
+    draft({ request_type: "order_status", reply: "The team has it and will reply here.", order_number: "7788", handover: true }),
+    draft({ request_type: "refund", reply: "Thank you.", order_number: "9900" }),
   ];
-  expect((await chat.say("where is my order")).data.with_team).toBe(false);
-  expect((await chat.say("7788")).data.with_team).toBe(true); // Even though the model did not ask for it.
-  const { data } = await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`);
-  expect(data[0]).toMatchObject({ reason: "order_status", order_number: "7788", status: "waiting" });
+  await chat.say("where is my order");
+  expect(last(await chat.say("7788")).body).toMatch(/^Thank you\.\n\nYour request about order 7788 has been sent to our support team/); // Even though the model did not ask for it.
+  expect(await inbox()).toMatchObject({ reason: "order_status", order_number: "7788", status: "waiting", ai_paused: false });
 
-  // While staff have it, the AI stays quiet.
+  expect(last(await chat.say("I want to register")).body).toBe("Happy to help you register.");
+  expect(s.state.aiCalls.at(-1)!.messages[0].content).toContain("order_status, order 7788");
+  expect(last(await chat.say("any news on 7788?")).body).toBe("The team has it and will reply here."); // Not announced twice.
+  await chat.say("refund 9900 please");
+  await s.settle();
+  const { id } = await inbox();
+  const open = async () => (await s.agent("GET", `/businesses/${s.eib}/conversations/${id}`)).data.handovers.filter((h: any) => h.status !== "resolved");
+  expect((await open()).map((h: any) => [h.reason, h.order_number])).toEqual([["refund", "9900"], ["order_status", "7788"]]);
+  expect(s.state.emails.map((e) => e.subject)).toEqual(["Eat in Budget: a customer needs your team (order status)", "Eat in Budget: a customer needs your team (refund)"]);
+  expect(s.state.emails[0].to).toEqual(["agent@test.example"]);
+
+  for (const h of await open()) await s.agent("POST", `/businesses/${s.eib}/conversations/${id}/done`, { request: h.id });
+  expect((await s.agent("GET", `/businesses/${s.eib}/conversations/${id}`)).data.conversation.status).toBe("open");
+});
+
+test("the AI is silent while a person has the chat, then answers what was missed", async () => {
+  const chat = await s.chat(s.eib);
+  s.state.drafts = [draft({ request_type: "human_request", reply: "Of course." })];
+  expect((await chat.say("I want a person")).data.with_team).toBe(false);
+  const { id } = (await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`)).data[0];
+  const path = `/businesses/${s.eib}/conversations/${id}`;
+  await s.agent("POST", `${path}/take-over`);
+  expect(last(await chat.read())).toMatchObject({ author: "assistant", body: expect.stringContaining("has joined this chat") });
   const calls = s.state.aiCalls.length;
-  await chat.say("hello?");
+  expect((await chat.say("hello?")).data.with_team).toBe(true);
   expect(s.state.aiCalls).toHaveLength(calls);
-  await s.agent("POST", `/businesses/${s.eib}/conversations/${data[0].id}/reply`, { text: "Your rider is calling you." });
+  await s.agent("POST", `${path}/reply`, { text: "Your rider is calling you." });
   expect(last(await chat.read())).toMatchObject({ author: "staff", body: "Your rider is calling you." });
-  await s.agent("POST", `/businesses/${s.eib}/conversations/${data[0].id}/resume`);
-  s.state.drafts = [draft({ reply: "Glad to help!" })];
-  expect((await chat.say("thank you")).data.with_team).toBe(false);
-  const full = await s.agent("GET", `/businesses/${s.eib}/conversations/${data[0].id}`);
-  expect(full.data.handovers[0]).toMatchObject({ status: "resolved", handled_by: "agent@test.example" });
+  await chat.say("how do I register?");
+  s.state.drafts = [draft({ reply: "Here is how." })];
+  await s.agent("POST", `${path}/resume`); await s.settle();
+  expect(last(await chat.read()).body).toBe("Here is how.");
+  const full = (await s.agent("GET", path)).data;
+  expect(full.conversation).toMatchObject({ status: "waiting", ai_paused: false }); // The request is still open.
+  expect(full.handovers[0]).toMatchObject({ status: "open", handled_by: null });
+});
+
+test("the AI takes a chat back after staff were inactive, if the agent is set to do so", async () => {
+  const chat = await s.chat(s.eib);
+  await chat.say("hi");
+  const [{ id }] = await s.sql`select id from studio.conversations order by created_at desc limit 1`;
+  await s.agent("POST", `/businesses/${s.eib}/conversations/${id}/take-over`);
+  s.state.drafts = [draft({ reply: "I am back." })];
+  await chat.say("anyone there?");
+  const work = async (idle: string) => {
+    await s.sql`update studio.conversations set paused_at = now() - ${idle}::interval where id = ${id}`;
+    await s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
+    return last(await chat.read()).body;
+  };
+  expect(await work("3 days")).toBe("anyone there?"); // Off unless someone turns it on.
+  expect((await s.admin("PATCH", `/businesses/${s.eib}`, { resume_after_minutes: 60 })).status).toBe(200);
+  expect(await work("59 minutes")).toBe("anyone there?");
+  expect(await work("61 minutes")).toBe("I am back.");
+  await s.sql`update studio.conversations set ai_paused = true, opted_out = true where id = ${id}`;
+  await work("61 minutes");
+  expect((await s.sql`select ai_paused from studio.conversations where id = ${id}`)[0].ai_paused).toBe(true);
+  await s.admin("PATCH", `/businesses/${s.eib}`, { resume_after_minutes: null });
 });
 
 test("staff taking over while the AI is thinking stops its reply", async () => {
@@ -66,7 +116,7 @@ test("staff taking over while the AI is thinking stops its reply", async () => {
     return draft({ reply: "Too late" });
   }];
   const reply = await chat.say("hi");
-  expect(reply.data.messages.map((m: any) => m.body)).toEqual(["hi"]);
+  expect(reply.data.messages.map((m: any) => m.body)).toEqual(["hi", expect.stringContaining("has joined this chat")]);
 });
 
 test("a seller lead is collected over several messages and then qualified", async () => {
@@ -138,7 +188,7 @@ test("an AI outage is retried and then handed over", async () => {
     await s.sql`update studio.jobs set run_after = now() where status = 'queued'`;
     await s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
   }
-  expect((await chat.read()).data.with_team).toBe(true);
+  expect((await s.sql`select reason from studio.handovers order by created_at desc limit 1`)[0].reason).toBe("assistant_problem");
   expect(s.state.aiCalls).toHaveLength(4);
   expect((await s.call("POST", "/worker", undefined, { authorization: "Bearer wrong" })).status).toBe(403);
 });
@@ -150,7 +200,7 @@ test("a link stops opening new chats at its daily limit, even when the address c
   expect([(await open("1.1.1.1")).status, (await open("2.2.2.2")).status, (await open("3.3.3.3")).status]).toEqual([200, 200, 429]);
 });
 
-test("a missing fact alerts the team while the AI goes on, until something needs a person", async () => {
+test("a missing fact alerts the team while the AI goes on", async () => {
   const chat = await s.chat(s.eib);
   s.state.drafts = [draft({ reply: "I'll check that with the team. What's your name?", handover: true, handover_reason: "Payout days unknown" })];
   expect((await chat.say("When are payouts?")).data.with_team).toBe(false);
@@ -159,7 +209,4 @@ test("a missing fact alerts the team while the AI goes on, until something needs
   const waiting = async () => (await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`)).data[0];
   expect(await waiting()).toMatchObject({ reason: "unanswered_question", status: "waiting", ai_paused: false });
 
-  s.state.drafts = [draft({ request_type: "human_request", reply: "I'll pass this to the team." })];
-  expect((await chat.say("I want to talk to a person")).data.with_team).toBe(true);
-  expect(await waiting()).toMatchObject({ reason: "human_request", ai_paused: true });
 });

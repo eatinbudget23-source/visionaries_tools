@@ -2,6 +2,7 @@ import type { AiUsage } from "../ai/types.ts";
 import { type Deps, logError } from "../deps.ts";
 import type { Tx } from "../db.ts";
 import type { Secrets, SendResult } from "../messaging/types.ts";
+import { alertTeam } from "./alerts.ts";
 import { loadSecrets, recordMessageCost, recordSend } from "./channels.ts";
 import { claimJob, type Job, MAX_ATTEMPTS, MISSING_FACT, openHandover, recoverJobs } from "./jobs.ts";
 import { asDraft, type Business, type Draft, DRAFT_SCHEMA, type Entry, notes, systemPrompt } from "./prompt.ts";
@@ -14,6 +15,18 @@ const HANDOVER_TEXT = {
   ur: "شکریہ! ہماری ٹیم اسے دیکھ کر آپ کو یہیں جواب دے گی۔",
   ar: "شكرًا لك! سيراجع فريقنا هذا ويرد عليك هنا.",
   roman_ur: "Shukriya! Hamari team ise dekh kar aap ko yahin jawab degi.",
+};
+
+/** Requests that only a person can finish. */
+const STAFF_REQUESTS = ["order_status", "cancellation", "refund", "complaint"];
+const TOLD_TO_CUSTOMER = [...STAFF_REQUESTS, "human_request", "appointment"];
+
+/** Added to the reply that opens a request, so the customer always learns that a person has it now. */
+const REQUEST_SENT = {
+  en: (order: string) => `Your request${order && ` about order ${order}`} has been sent to our support team. They will reply to you here. Meanwhile, you can ask me anything else.`,
+  ur: (order: string) => `آپ کی درخواست${order && ` (آرڈر ${order})`} ہماری سپورٹ ٹیم کو بھیج دی گئی ہے۔ ٹیم آپ کو یہیں جواب دے گی۔ اس دوران آپ مجھ سے کچھ اور پوچھ سکتے ہیں۔`,
+  ar: (order: string) => `تم إرسال طلب المساعدة${order && ` بخصوص الطلب ${order}`} إلى فريق الدعم، وسيرد عليك هنا. يمكنك في هذه الأثناء أن تسألني عن أي شيء آخر.`,
+  roman_ur: (order: string) => `Aap ki request${order && ` (order ${order})`} hamari support team ko bhej di gayi hai. Team aap ko yahin jawab degi. Is dauran aap mujh se kuch aur pooch sakte hain.`,
 };
 
 interface Conversation {
@@ -35,6 +48,7 @@ interface Context {
   entries: Entry[];
   history: { id: string; direction: string; body: string; answered: boolean }[];
   lead: Record<string, string>;
+  openRequests: string[];
   overLimit: "" | "spending" | "plan";
   resend: { id: string; body: string } | null;
 }
@@ -47,6 +61,7 @@ interface Outcome {
 
 /** Works through due jobs. Safe to run from several places at once. */
 export async function drainJobs(deps: Deps, max = 20): Promise<number> {
+  await deps.db.system((tx) => tx`select studio.resume_idle_chats()`);
   await recoverJobs(deps.db);
   let done = 0;
   while (done < max) {
@@ -55,6 +70,7 @@ export async function drainJobs(deps: Deps, max = 20): Promise<number> {
     await runJob(deps, job);
     done++;
   }
+  await alertTeam(deps);
   return done;
 }
 
@@ -121,6 +137,8 @@ async function load(tx: Tx, job: Job, platformLimitUsd: number): Promise<Context
 
   const entries = await tx<Entry[]>`select id, topic, title, content from studio.knowledge_entries where status = 'approved' order by created_at, id`;
   const [lead] = await tx<{ data: Record<string, string> }[]>`select data from studio.leads where conversation_id = ${job.conversation_id} order by updated_at desc limit 1`;
+  const requests = await tx<{ reason: string; order_number: string }[]>`
+    select reason, order_number from studio.handovers where conversation_id = ${job.conversation_id} and status <> 'resolved' order by created_at`;
   const [spend] = await tx<{ total: string }[]>`select coalesce(sum(cost_usd), 0) as total from studio.usage_events where created_at >= date_trunc('month', now())`;
   const [{ total: platform }] = await tx<{ total: string }[]>`select studio.platform_ai_spend() as total`;
   const [{ allowed }] = await tx<{ allowed: boolean }[]>`select studio.plan_allows_reply() as allowed`;
@@ -128,6 +146,7 @@ async function load(tx: Tx, job: Job, platformLimitUsd: number): Promise<Context
   return {
     business, conversation, entries, history, resend: resend ?? null,
     lead: lead?.data ?? {},
+    openRequests: requests.map((r) => `${r.reason}${r.order_number && `, order ${r.order_number}`}`),
     overLimit: overSpend ? "spending" : allowed ? "" : "plan",
   };
 }
@@ -147,7 +166,7 @@ async function compose(deps: Deps, job: Job, context: Context): Promise<Outcome>
 
   const system = systemPrompt(business, entries);
   const messages = [
-    { role: "user" as const, content: notes(conversation.summary, conversation.order_number, context.lead) },
+    { role: "user" as const, content: notes(conversation.summary, conversation.order_number, context.lead, context.openRequests) },
     ...history.map((m) => ({ role: m.direction === "in" ? ("user" as const) : ("assistant" as const), content: m.body })),
   ];
   const customerText = history.filter((m) => m.direction === "in").map((m) => m.body).join("\n");
@@ -170,18 +189,17 @@ async function compose(deps: Deps, job: Job, context: Context): Promise<Outcome>
     }
     // The latest message decides the script; the whole visible chat may supply an order number.
     problems = problemsWith(draft, business, entries, customerText, pending);
-    if (problems.length === 0) return { reply: draft.reply.trim(), draft, handover: handoverFor(draft, conversation) };
+    if (problems.length === 0) return { reply: draft.reply.trim(), draft, handover: handoverFor(draft) };
   }
   return giveUp("answer_not_verified", problems.join(" "));
 }
 
 /** Rules that hold whatever the model decided. */
-function handoverFor(draft: Draft, conversation: Conversation): Outcome["handover"] {
+function handoverFor(draft: Draft): Outcome["handover"] {
   const details = draft.handover_reason || draft.summary;
   if (draft.request_type === "human_request") return { reason: "human_request", details };
-  const needsStaff = ["order_status", "cancellation", "refund", "complaint"].includes(draft.request_type);
-  if (needsStaff && (draft.order_number || conversation.order_number)) return { reason: draft.request_type, details };
-  if (draft.handover) return { reason: needsStaff ? draft.request_type : MISSING_FACT, details };
+  if (STAFF_REQUESTS.includes(draft.request_type) && draft.order_number) return { reason: draft.request_type, details };
+  if (draft.handover) return { reason: TOLD_TO_CUSTOMER.includes(draft.request_type) ? draft.request_type : MISSING_FACT, details };
   return null;
 }
 
@@ -193,16 +211,25 @@ async function save(tx: Tx, job: Job, context: Context, outcome: Outcome): Promi
   const [owner] = await tx<{ ai_paused: boolean; status: string }[]>`select ai_paused, status from studio.businesses`;
   if (now.ai_paused || now.status === "closed" || owner.ai_paused || owner.status !== "active") return null;
 
+  const orderNumber = (draft?.order_number || conversation.order_number).slice(0, 60);
+  let reply = outcome.reply;
+  if (handover) {
+    const order = STAFF_REQUESTS.includes(handover.reason) ? orderNumber : "";
+    const created = await openHandover(tx, business.id, conversation.id, handover.reason, handover.details, order);
+    if (created && draft && TOLD_TO_CUSTOMER.includes(handover.reason)) {
+      reply += `\n\n${REQUEST_SENT[draft.language === "other" ? "en" : draft.language](order)}`;
+    }
+  }
+
   const cited = (draft?.used_entries ?? []).map((id) => entries[Number(id.slice(1)) - 1].id);
   const [message] = await tx<{ id: string; body: string }[]>`
     insert into studio.messages (business_id, conversation_id, job_id, direction, author, body, status, knowledge_ids)
-    values (${business.id}, ${conversation.id}, ${job.id}, 'out', ${draft ? "ai" : "system"}, ${outcome.reply},
+    values (${business.id}, ${conversation.id}, ${job.id}, 'out', ${draft ? "ai" : "system"}, ${reply},
       ${conversation.channel_id ? "sending" : "sent"}, ${cited}::uuid[])
     returning id, body`;
   const answered = history.filter((m) => m.direction === "in" && !m.answered).map((m) => m.id);
   await tx`update studio.messages set answered = true where id = any(${answered}::uuid[])`;
 
-  const orderNumber = (draft?.order_number || conversation.order_number).slice(0, 60);
   await tx`
     update studio.conversations set last_message_at = now(), order_number = ${orderNumber},
       language = ${draft?.language ?? conversation.language},
@@ -210,7 +237,6 @@ async function save(tx: Tx, job: Job, context: Context, outcome: Outcome): Promi
       summary = ${(draft?.summary ?? conversation.summary).slice(0, 600)}
     where id = ${conversation.id}`;
   if (draft && draft.lead_kind !== "none") await saveLead(tx, business, conversation.id, draft);
-  if (handover) await openHandover(tx, business.id, conversation.id, handover.reason, handover.details, orderNumber);
   return message;
 }
 

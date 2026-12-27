@@ -10,7 +10,7 @@ interface Row {
 interface Talk {
   conversation: Row;
   messages: { id: string; seq: number; author: string; staff_email: string | null; direction: string; body: string; status: string; error: string | null; created_at: string; knowledge: string[] }[];
-  handovers: { reason: string; details: string; status: string; handled_by: string | null; created_at: string }[];
+  handovers: { id: string; reason: string; details: string; order_number: string; status: string; handled_by: string | null; created_at: string }[];
 }
 
 const SOURCES: Record<string, string> = { meta: "WhatsApp", dialog360: "WhatsApp", demo: "Demo link", widget: "Website chat" };
@@ -43,8 +43,8 @@ export function Inbox({ business, manager, refresh }: PageProps) {
 }
 
 function State({ row }: { row: Row }) {
-  if (row.status === "waiting") return <Tag tone="wait">Needs a person</Tag>;
-  if (row.status === "human") return <Tag tone="wait">With staff</Tag>;
+  if (row.status === "human") return <Tag tone="wait">With staff, AI silent</Tag>;
+  if (row.status === "waiting") return <Tag tone="wait">{row.ai_paused ? "Needs a person, AI paused" : "Needs a person"}</Tag>;
   if (row.status === "closed") return <Tag>Closed</Tag>;
   return row.ai_paused ? <Tag tone="wait">AI paused</Tag> : <Tag tone="good">AI answering</Tag>;
 }
@@ -59,7 +59,7 @@ function Conversation({ business, id, manager, changed, closed }: { business: st
   if (!data) return <div className="pad"><Loading error={error} /></div>;
   const { conversation: c, messages, handovers } = data;
   const act = (name: string, body?: object) => async () => { try { await api("POST", `${path}/${name}`, body); } finally { await reload(); changed(); } };
-  const live = handovers.find((h) => h.status !== "resolved");
+  const requests = handovers.filter((h) => h.status !== "resolved");
   return (
     <div className="talk">
       <div className="talk-head stack">
@@ -68,12 +68,17 @@ function Conversation({ business, id, manager, changed, closed }: { business: st
           <div className="row">
             {c.status !== "human" && <Action run={act("take-over")}>Take over</Action>}
             {(c.ai_paused || c.status === "closed") && <Action run={act("resume")}>Hand back to AI</Action>}
-            {!c.ai_paused && c.status === "waiting" && <Action run={act("resume")}>Mark as handled</Action>}
             {c.status !== "closed" && <Action run={act("close")}>Close</Action>}
             {manager && <Confirm question="Erase this chat and its lead for good?" run={async () => { await api("DELETE", path); closed(); }}>Delete</Confirm>}
           </div>
         </div>
-        {live && <p className="notice"><b>{words(live.reason)}.</b> {live.details}{live.handled_by && ` Taken by ${live.handled_by}.`}</p>}
+        {requests.map((h) => (
+          <div className="notice row spread" key={h.id}>
+            <span><b>{words(h.reason)}{h.order_number && `, order ${h.order_number}`}.</b> {h.details}{h.handled_by && ` Taken by ${h.handled_by}.`}</span>
+            <Action run={act("done", { request: h.id })}>Mark as done</Action>
+          </div>
+        ))}
+        {requests.length > 0 && !c.ai_paused && <small>The AI still answers other questions in this chat. Take over to stop it.</small>}
       </div>
       <div className="talk-log" ref={log}>
         {messages.map((m) => (

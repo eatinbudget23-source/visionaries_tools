@@ -5,6 +5,7 @@ import { handle } from "./app.ts";
 import { randomToken } from "./crypto.ts";
 import { connect } from "./db.ts";
 import { type Deps, logError } from "./deps.ts";
+import { resendEmail } from "./email.ts";
 import { dialog360Provider } from "./messaging/dialog360.ts";
 import { metaProvider } from "./messaging/meta.ts";
 
@@ -42,10 +43,12 @@ const deps: Deps = {
     if (problem.error_code === "email_exists") return null;
     throw new Error(`Could not create the sign-in: HTTP ${res.status} ${problem.error_code ?? ""}`);
   },
+  sendEmail: env("RESEND_API_KEY") ? resendEmail(env("RESEND_API_KEY"), env("ALERT_EMAIL_FROM") || "Visionaries AI Studio <onboarding@resend.dev>") : null,
   background: (work) => EdgeRuntime.waitUntil(work),
   settings: {
     // Several addresses can be separated with commas.
     dashboardOrigins: (env("DASHBOARD_ORIGIN") || "https://eatinbudget23-source.github.io,https://ai.wevisionaries.com").split(",").map((o) => o.trim()),
+    dashboardUrl: env("DASHBOARD_URL") || "https://eatinbudget23-source.github.io/visionaries_tools/",
     whatsappProduction: env("WHATSAPP_PRODUCTION_ENABLED") === "true",
     platformLimitUsd: Number(env("PLATFORM_MONTHLY_AI_LIMIT_USD") || 10),
     debounceMs: 4000,

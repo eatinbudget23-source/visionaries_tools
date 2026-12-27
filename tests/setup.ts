@@ -5,6 +5,7 @@ import { handle } from "../supabase/functions/studio/app.ts";
 import { hmacSha256 } from "../supabase/functions/studio/crypto.ts";
 import { connect } from "../supabase/functions/studio/db.ts";
 import type { Deps } from "../supabase/functions/studio/deps.ts";
+import type { Email } from "../supabase/functions/studio/email.ts";
 import type { Draft } from "../supabase/functions/studio/engine/prompt.ts";
 import { dialog360Provider } from "../supabase/functions/studio/messaging/dialog360.ts";
 import { metaProvider } from "../supabase/functions/studio/messaging/meta.ts";
@@ -55,6 +56,7 @@ export async function studio(name: string) {
     drafts: [draft()] as (Draft | null | Error | ((r: AiRequest) => Draft | Promise<Draft>))[],
     aiCalls: [] as AiRequest[],
     sent: [] as { url: string; headers: Record<string, string>; body: { to: string; text: { body: string } } }[],
+    emails: [] as Email[],
     /** Answers from WhatsApp. Empty means every send succeeds. */
     sendReplies: [] as (Response | Error)[],
   };
@@ -80,8 +82,9 @@ export async function studio(name: string) {
     messaging: { meta: metaProvider("v26.0", fetcher), dialog360: dialog360Provider(fetcher) },
     verifyUser: async (token) => (token.includes("@") ? { id: uuidFor(token), email: token } : null),
     background: (work) => void background.push(work),
+    sendEmail: async (email) => void state.emails.push(email),
     createLogin: async (email) => (email.startsWith("existing") ? null : "first-password"),
-    settings: { dashboardOrigins: [DASHBOARD], whatsappProduction: false, platformLimitUsd: 100, debounceMs: 0 },
+    settings: { dashboardOrigins: [DASHBOARD], dashboardUrl: `${DASHBOARD}/`, whatsappProduction: false, platformLimitUsd: 100, debounceMs: 0 },
   };
   await sql`update studio.worker set secret = 'worker-secret'`;
   await sql`insert into studio.staff (email, role) values ('admin@test.example', 'admin'), ('agent@test.example', 'member')`;

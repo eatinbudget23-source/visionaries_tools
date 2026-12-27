@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Visionaries AI Studio Dashboard
  * Description:       Opens your Visionaries AI Studio dashboard inside the WordPress admin. For your own site only. Client websites need Visionaries AI Assistant instead.
- * Version:           1.0.0
+ * Version:           1.1.0
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Author:            Visionaries AI

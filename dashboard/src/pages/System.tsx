@@ -2,7 +2,7 @@ import { useApi } from "../api.ts";
 import { Loading, Page, Tag, when, words } from "../ui.tsx";
 
 interface SystemData {
-  checks: { ai_keys: { anthropic: boolean; openai: boolean }; whatsapp_production: boolean; late_replies: number; failed_replies: number; undelivered: number; active_channels: number };
+  checks: { ai_keys: { anthropic: boolean; openai: boolean }; email_alerts: boolean; whatsapp_production: boolean; late_replies: number; failed_replies: number; undelivered: number; active_channels: number };
   errors: { id: number; source: string; message: string; created_at: string; business: string | null }[];
   activity: { id: number; actor: string; action: string; subject: string; created_at: string; business: string | null }[];
 }
@@ -14,6 +14,7 @@ export function System() {
   const rows: [string, boolean | null, string][] = [
     ["OpenAI key", c.ai_keys.openai, c.ai_keys.openai ? "Saved" : "Not set. OpenAI agents send every chat to a person."],
     ["Anthropic key", c.ai_keys.anthropic || null, c.ai_keys.anthropic ? "Saved" : "Not set. Needed only for agents that use Anthropic."],
+    ["Email alerts for the team", c.email_alerts || null, c.email_alerts ? "On" : "Not set up. New requests show in the dashboard only."],
     ["Waiting replies", c.late_replies === 0, c.late_replies ? `${c.late_replies} replies are more than 5 minutes late` : "None are late"],
     ["Failed replies, 24 hours", c.failed_replies === 0, String(c.failed_replies)],
     ["WhatsApp messages not delivered, 24 hours", c.undelivered === 0, String(c.undelivered)],

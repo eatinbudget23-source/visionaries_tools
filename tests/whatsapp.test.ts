@@ -105,6 +105,9 @@ test("STOP is respected", async () => {
   await s.incoming(eib, whatsapp(EIB, text(id(), "hello again", from)));
   await s.settle();
   expect(s.state.sent).toHaveLength(0);
+  const [c] = await s.sql`select c.id from studio.conversations c join studio.contacts t on t.id = c.contact_id where t.external_id = ${from}`;
+  await s.agent("POST", `/businesses/${s.eib}/conversations/${c.id}/resume`); await s.settle();
+  expect(s.state.aiCalls.at(-1)!.messages.at(-1)!.content).toBe("hello again"); // Staff can bring the AI back.
 });
 
 test("staff can reply on WhatsApp, but only within 24 hours", async () => {

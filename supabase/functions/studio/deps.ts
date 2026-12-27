@@ -1,5 +1,6 @@
 import type { AiProvider } from "./ai/types.ts";
 import type { Db } from "./db.ts";
+import type { Email } from "./email.ts";
 import type { MessagingProvider } from "./messaging/types.ts";
 
 /** Everything the backend needs from outside. Tests pass their own versions. */
@@ -12,6 +13,8 @@ export interface Deps {
   verifyUser(token: string): Promise<{ id: string; email: string } | null>;
   /** Creates a sign-in and returns its first password, or null if the email already has one. */
   createLogin(email: string): Promise<string | null>;
+  /** Null until an email service has been set up. */
+  sendEmail: ((email: Email) => Promise<void>) | null;
   /** Lets work go on after the response has been sent. */
   background(work: Promise<unknown>): void;
   settings: Settings;
@@ -20,6 +23,8 @@ export interface Deps {
 export interface Settings {
   /** Where the dashboard and demo pages are hosted, without a trailing slash. */
   dashboardOrigins: string[];
+  /** The dashboard's full address, for links in emails. */
+  dashboardUrl: string;
   /** Real WhatsApp numbers stay off until this is true. Test numbers always work. */
   whatsappProduction: boolean;
   /** Ceiling on AI spend across all businesses in a month. */

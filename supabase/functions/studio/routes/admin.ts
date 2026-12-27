@@ -4,6 +4,9 @@ import { isUniqueViolation, type Tx } from "../db.ts";
 import { type Deps, logError } from "../deps.ts";
 import { HttpError, json, readJson } from "../http.ts";
 import { loadSecrets, recordMessageCost, recordSend } from "../engine/channels.ts";
+import { enqueueReply } from "../engine/jobs.ts";
+import { drainJobs } from "../engine/reply.ts";
+import type { SendResult } from "../messaging/types.ts";
 
 // The API behind the internal dashboard. Every request needs a signed-in user who is on the
 // staff list. Platform admins see everything. Members see only the clients they were added to:
@@ -47,11 +50,13 @@ const businessFields = z.object({
   ai_effort: z.enum(["low", "medium", "high"]),
   monthly_limit_usd: z.number().min(0).max(1000),
   retention_days: z.number().int().min(7).max(3650),
+  resume_after_minutes: z.number().int().min(5).max(10080).nullable(),
+  alert_emails: z.array(z.email().max(200)).max(10),
 });
 const newBusiness = businessFields.partial().required({ name: true, slug: true, ai_provider: true, ai_model: true }).extend({ client_id: z.uuid() });
 const editBusiness = businessFields.partial().extend({ status: z.enum(["active", "inactive"]).optional(), ai_paused: z.boolean().optional() });
 /** What a client's own manager may change. Model, limits and activation stay with the platform. */
-const MANAGER_FIELDS = ["name", "description", "tone", "greeting", "intents", "lead_fields", "links", "retention_days", "ai_paused"];
+const MANAGER_FIELDS = ["name", "description", "tone", "greeting", "intents", "lead_fields", "links", "retention_days", "resume_after_minutes", "alert_emails", "ai_paused"];
 
 const email = z.email().max(200).transform((v) => v.toLowerCase());
 const memberFields = z.object({ email, role: z.enum(["manager", "agent"]).nullable() });
@@ -132,7 +137,8 @@ const overview: Handler = ({ deps, staff }) =>
   deps.db.system(async (tx) => ({
     businesses: await tx`
       select b.id, b.name, b.slug, c.name as client, b.client_id, ${staff.role === "admin" ? tx`'admin'` : tx`(select m.role from studio.members m where m.client_id = b.client_id and m.email = ${staff.email})`} as level, b.status, b.ai_paused, b.ai_provider, b.ai_model, b.monthly_limit_usd::float8,
-        (select count(*)::int from studio.handovers h where h.business_id = b.id and h.status <> 'resolved') as waiting,
+        (select count(distinct h.conversation_id)::int from studio.handovers h where h.business_id = b.id and h.status <> 'resolved') as waiting,
+        (select count(*)::int from studio.handovers h where h.business_id = b.id and h.status <> 'resolved') as open_requests,
         (select count(*)::int from studio.conversations c where c.business_id = b.id and c.last_message_at > now() - interval '7 days') as conversations_7d,
         (select count(*)::int from studio.leads l where l.business_id = b.id and l.status = 'qualified') as qualified_leads,
         (select count(*)::int from studio.knowledge_entries k where k.business_id = b.id and k.status = 'pending') as pending_knowledge,
@@ -152,6 +158,7 @@ const system: Handler = ({ deps }) =>
   deps.db.system(async (tx) => ({
     checks: {
       ai_keys: { anthropic: !!deps.ai("anthropic"), openai: !!deps.ai("openai") },
+      email_alerts: !!deps.sendEmail,
       whatsapp_production: deps.settings.whatsappProduction,
       ...(await tx`select
         (select count(*)::int from studio.jobs where status = 'queued' and run_after < now() - interval '5 minutes') as late_replies,
@@ -335,7 +342,7 @@ const listConversations: Handler = (call) => {
       (select left(m.body, 140) from studio.messages m where m.conversation_id = c.id order by m.seq desc limit 1) as preview
     from studio.conversations c join studio.contacts ct on ct.id = c.contact_id
     left join studio.channels ch on ch.id = c.channel_id left join studio.web_links l on l.id = c.web_link_id
-    left join studio.handovers h on h.conversation_id = c.id and h.status <> 'resolved'
+    left join lateral (select reason, details from studio.handovers where conversation_id = c.id and status <> 'resolved' order by created_at desc limit 1) h on true
     where (not ${waiting} or c.status in ('waiting', 'human'))
       and exists (select 1 from studio.messages m where m.conversation_id = c.id)
     order by (c.status = 'waiting') desc, c.last_message_at desc limit 100`);
@@ -353,60 +360,132 @@ const getConversation: Handler = (call) =>
       select * from (select id, seq::int as seq, direction, author, staff_email, body, status, error, created_at,
         array(select k.title from studio.knowledge_entries k where k.id = any(m.knowledge_ids)) as knowledge
       from studio.messages m where conversation_id = ${call.id} order by seq desc limit 200) x order by seq`,
-    handovers: await tx`select reason, details, order_number, status, handled_by, created_at, resolved_at
+    handovers: await tx`select id, reason, details, order_number, status, handled_by, created_at, resolved_at
       from studio.handovers where conversation_id = ${call.id} order by created_at desc limit 20`,
   }));
 
-const takeOver: Handler = (call) =>
-  tenant(call, async (tx) => {
-    found((await tx`update studio.conversations set ai_paused = true, status = 'human', assigned_to = ${call.staff.email} where id = ${call.id} returning id`)[0]);
-    await tx`update studio.handovers set status = 'taken', handled_by = ${call.staff.email} where conversation_id = ${call.id} and status = 'open'`;
+const JOINED = {
+  en: "A member of our support team has joined this chat and will reply to you here.",
+  ur: "ہماری سپورٹ ٹیم کا ایک رکن اس چیٹ میں شامل ہو گیا ہے اور آپ کو یہیں جواب دے گا۔",
+  ar: "انضم أحد أعضاء فريق الدعم إلى هذه المحادثة وسيرد عليك هنا.",
+  roman_ur: "Hamari support team ka aik member is chat mein shamil ho gaya hai aur aap ko yahin jawab dega.",
+};
+
+interface Target {
+  id: string;
+  status: string;
+  language: string;
+  channel_id: string | null;
+  provider: string;
+  phone_number_id: string;
+  recipient: string;
+  /** WhatsApp allows free text only within 24 hours of the customer's last message. */
+  can_write: boolean;
+}
+
+const lockTarget = async (tx: Tx, call: Call): Promise<Target> =>
+  found((await tx<Target[]>`
+    select c.id, c.status, c.language, c.channel_id, ch.provider, ch.phone_number_id, ct.external_id as recipient,
+      c.channel_id is null or coalesce(c.last_customer_at > now() - interval '24 hours', false) as can_write
+    from studio.conversations c join studio.contacts ct on ct.id = c.contact_id
+    left join studio.channels ch on ch.id = c.channel_id where c.id = ${call.id} for update of c`)[0]);
+
+/** The chat now belongs to this person, and the AI stays silent. */
+async function assign(tx: Tx, call: Call): Promise<void> {
+  await tx`update studio.conversations set ai_paused = true, paused_at = now(), status = 'human', assigned_to = ${call.staff.email} where id = ${call.id}`;
+  await tx`update studio.handovers set status = 'taken', handled_by = ${call.staff.email} where conversation_id = ${call.id} and status = 'open'`;
+}
+
+async function addMessage(tx: Tx, call: Call, target: Target, author: "staff" | "system", text: string): Promise<string> {
+  const [message] = await tx`
+    insert into studio.messages (business_id, conversation_id, direction, author, staff_email, body, status)
+    values (${call.business}, ${call.id}, 'out', ${author}, ${call.staff.email}, ${text}, ${target.channel_id ? "sending" : "sent"}) returning id`;
+  await tx`update studio.conversations set last_message_at = now() where id = ${call.id}`;
+  return message.id;
+}
+
+/** Sends a saved message to WhatsApp. Website visitors read it from the database, so there is nothing to send. */
+async function deliver(call: Call, target: Target, messageId: string, text: string): Promise<SendResult | null> {
+  if (!target.channel_id) return null;
+  const provider = call.deps.messaging[target.provider];
+  const secrets = await tenant(call, (tx) => loadSecrets(tx, target.channel_id!, provider));
+  const sent = await provider.sendText({ phoneNumberId: target.phone_number_id }, target.recipient, text, secrets);
+  // Staff see the failure and decide themselves, so nothing is retried here.
+  const result = !sent.ok && sent.outcome === "retry" ? { ...sent, outcome: "rejected" as const } : sent;
+  await tenant(call, async (tx) => {
+    await recordSend(tx, messageId, result);
+    if (result.ok) await recordMessageCost(tx, call.business, call.id, target.channel_id!, target.provider);
+  });
+  return result;
+}
+
+const takeOver: Handler = async (call) => {
+  const { target, text, messageId } = await tenant(call, async (tx) => {
+    const target = await lockTarget(tx, call);
+    await assign(tx, call);
     await audit(tx, call, "conversation.take_over", call.id);
+    const text = JOINED[target.language as keyof typeof JOINED] ?? JOINED.en;
+    const tell = target.status !== "human" && target.can_write;
+    return { target, text, messageId: tell ? await addMessage(tx, call, target, "system", text) : null };
+  });
+  // The chat is taken over even if this message fails. The inbox shows that it was not delivered.
+  if (messageId) await deliver(call, target, messageId, text);
+  return { ok: true };
+};
+
+/** The AI answers again, starting with what the customer wrote meanwhile. Unfinished requests stay with the team. */
+const handBack: Handler = async (call) => {
+  const queued = await tenant(call, async (tx) => {
+    found((await tx`
+      update studio.conversations c set ai_paused = false, paused_at = null, opted_out = false, assigned_to = null,
+        status = case when exists (select 1 from studio.handovers h where h.conversation_id = c.id and h.status <> 'resolved') then 'waiting' else 'open' end
+      where id = ${call.id} returning id`)[0]);
+    await tx`update studio.handovers set status = 'open', handled_by = null where conversation_id = ${call.id} and status = 'taken'`;
+    await audit(tx, call, "conversation.resume_ai", call.id);
+    const [missed] = await tx`
+      select 1 from studio.messages where conversation_id = ${call.id} and direction = 'in' and not answered and created_at > now() - interval '24 hours' limit 1`;
+    if (missed) await enqueueReply(tx, call.business, call.id, 0);
+    return !!missed;
+  });
+  if (queued) call.deps.background(drainJobs(call.deps).catch((error) => logError(call.deps.db, call.business, "worker", error)));
+  return { ok: true };
+};
+
+/** Marks one request as dealt with. */
+const finishRequest: Handler = async (call) => {
+  const { request } = await body(call, z.object({ request: z.uuid() }));
+  return tenant(call, async (tx) => {
+    found((await tx`update studio.handovers set status = 'resolved', resolved_at = now(), handled_by = ${call.staff.email}
+      where id = ${request} and conversation_id = ${call.id} and status <> 'resolved' returning id`)[0]);
+    await tx`update studio.conversations c set status = 'open' where id = ${call.id} and status = 'waiting'
+      and not exists (select 1 from studio.handovers h where h.conversation_id = c.id and h.status <> 'resolved')`;
+    await audit(tx, call, "request.done", request);
     return { ok: true };
   });
+};
 
-/** Gives the conversation back to the AI, or closes it. */
-const release = (status: "open" | "closed"): Handler => (call) =>
+const closeConversation: Handler = (call) =>
   tenant(call, async (tx) => {
-    found((await tx`update studio.conversations set ai_paused = false, status = ${status}, assigned_to = null where id = ${call.id} returning id`)[0]);
+    found((await tx`update studio.conversations set ai_paused = opted_out, paused_at = null, status = 'closed', assigned_to = null where id = ${call.id} returning id`)[0]);
     await tx`update studio.handovers set status = 'resolved', resolved_at = now(), handled_by = coalesce(handled_by, ${call.staff.email})
       where conversation_id = ${call.id} and status <> 'resolved'`;
     // Staff dealt with these, so the AI must not answer them later.
     await tx`update studio.messages set answered = true where conversation_id = ${call.id} and direction = 'in' and not answered`;
-    await audit(tx, call, `conversation.${status === "open" ? "resume_ai" : "close"}`, call.id);
+    await audit(tx, call, "conversation.close", call.id);
     return { ok: true };
   });
 
 const staffReply: Handler = async (call) => {
   const { text } = await body(call, z.object({ text: z.string().trim().min(1).max(4000) }));
-  const { row: target, messageId, secrets } = await tenant(call, async (tx) => {
-    const row = found((await tx`
-      select c.id, c.channel_id, ch.provider, ch.phone_number_id, ct.external_id as recipient,
-        c.last_customer_at > now() - interval '24 hours' as window_open
-      from studio.conversations c join studio.contacts ct on ct.id = c.contact_id
-      left join studio.channels ch on ch.id = c.channel_id where c.id = ${call.id} for update of c`)[0]);
-    if (row.channel_id && !row.window_open) {
-      throw new HttpError(409, "WhatsApp only allows free replies within 24 hours of the customer's last message.");
-    }
-    await tx`update studio.conversations set ai_paused = true, status = 'human', assigned_to = ${call.staff.email}, last_message_at = now() where id = ${call.id}`;
-    await tx`update studio.handovers set status = 'taken', handled_by = ${call.staff.email} where conversation_id = ${call.id} and status = 'open'`;
+  const { target, messageId } = await tenant(call, async (tx) => {
+    const target = await lockTarget(tx, call);
+    if (!target.can_write) throw new HttpError(409, "WhatsApp only allows free replies within 24 hours of the customer's last message.");
+    await assign(tx, call);
     await tx`update studio.messages set answered = true where conversation_id = ${call.id} and direction = 'in' and not answered`;
-    const [message] = await tx`
-      insert into studio.messages (business_id, conversation_id, direction, author, staff_email, body, status)
-      values (${call.business}, ${call.id}, 'out', 'staff', ${call.staff.email}, ${text}, ${row.channel_id ? "sending" : "sent"}) returning id`;
-    const secrets = row.channel_id ? await loadSecrets(tx, row.channel_id, call.deps.messaging[row.provider]) : {};
-    return { row, messageId: message.id as string, secrets };
+    return { target, messageId: await addMessage(tx, call, target, "staff", text) };
   });
-  if (!target.channel_id) return { status: "sent" };
-
-  const sent = await call.deps.messaging[target.provider].sendText({ phoneNumberId: target.phone_number_id }, target.recipient, text, secrets);
-  // Staff see the failure and decide themselves, so nothing is retried here.
-  const result = !sent.ok && sent.outcome === "retry" ? { ...sent, outcome: "rejected" as const } : sent;
-  await tenant(call, async (tx) => {
-    await recordSend(tx, messageId, result);
-    if (result.ok) await recordMessageCost(tx, call.business, call.id, target.channel_id, target.provider);
-  });
-  if (!result.ok) throw new HttpError(502, result.outcome === "unknown" ? "WhatsApp did not confirm the message. It may have been sent." : `WhatsApp refused the message: ${result.error}`);
+  const result = await deliver(call, target, messageId, text);
+  if (result && !result.ok) throw new HttpError(502, result.outcome === "unknown" ? "WhatsApp did not confirm the message. It may have been sent." : `WhatsApp refused the message: ${result.error}`);
   return { status: "sent" };
 };
 
@@ -561,8 +640,9 @@ const ROUTES: [method: string, path: string, level: Level, handler: Handler][] =
   ["GET", `${B}/conversations`, "agent", listConversations],
   ["GET", `${B}/conversations/:id`, "agent", getConversation],
   ["POST", `${B}/conversations/:id/take-over`, "agent", takeOver],
-  ["POST", `${B}/conversations/:id/resume`, "agent", release("open")],
-  ["POST", `${B}/conversations/:id/close`, "agent", release("closed")],
+  ["POST", `${B}/conversations/:id/resume`, "agent", handBack],
+  ["POST", `${B}/conversations/:id/done`, "agent", finishRequest],
+  ["POST", `${B}/conversations/:id/close`, "agent", closeConversation],
   ["POST", `${B}/conversations/:id/reply`, "agent", staffReply],
   ["DELETE", `${B}/conversations/:id`, "manager", deleteConversation],
   ["GET", `${B}/leads`, "agent", listLeads],
