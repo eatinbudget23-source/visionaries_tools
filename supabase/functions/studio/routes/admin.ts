@@ -472,7 +472,7 @@ const lockTarget = async (tx: Tx, call: Call): Promise<Target> =>
 
 /** The chat now belongs to this person, and the AI stays silent. */
 async function assign(tx: Tx, call: Call): Promise<void> {
-  await tx`update studio.conversations set ai_paused = true, paused_at = now(), status = 'human', assigned_to = ${call.staff.email} where id = ${call.id}`;
+  await tx`update studio.conversations set ai_paused = true, paused_at = now(), paused_for = 'human', status = 'human', assigned_to = ${call.staff.email} where id = ${call.id}`;
   await tx`update studio.handovers set status = 'taken', handled_by = ${call.staff.email} where conversation_id = ${call.id} and status = 'open'`;
 }
 
@@ -517,7 +517,7 @@ const takeOver: Handler = async (call) => {
 const handBack: Handler = async (call) => {
   const queued = await tenant(call, async (tx) => {
     found((await tx`
-      update studio.conversations c set ai_paused = false, paused_at = null, opted_out = false, assigned_to = null,
+      update studio.conversations c set ai_paused = false, paused_at = null, paused_for = null, opted_out = false, assigned_to = null,
         status = case when exists (select 1 from studio.handovers h where h.conversation_id = c.id and h.status <> 'resolved') then 'waiting' else 'open' end
       where id = ${call.id} returning id`)[0]);
     await tx`update studio.handovers set status = 'open', handled_by = null where conversation_id = ${call.id} and status = 'taken'`;
@@ -589,7 +589,7 @@ const listTickets: Handler = (call) => {
 
 const closeConversation: Handler = (call) =>
   tenant(call, async (tx) => {
-    found((await tx`update studio.conversations set ai_paused = opted_out, paused_at = null, status = 'closed', assigned_to = null where id = ${call.id} returning id`)[0]);
+    found((await tx`update studio.conversations set ai_paused = opted_out, paused_at = null, paused_for = null, status = 'closed', assigned_to = null where id = ${call.id} returning id`)[0]);
     await tx`update studio.handovers set status = 'resolved', resolved_at = now(), handled_by = coalesce(handled_by, ${call.staff.email})
       where conversation_id = ${call.id} and status <> 'resolved'`;
     // Staff dealt with these, so the AI must not answer them later.

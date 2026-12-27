@@ -102,9 +102,32 @@ test("the AI takes a chat back after staff were inactive, if the agent is set to
   expect((await s.admin("PATCH", `/businesses/${s.eib}`, { resume_after_minutes: 60 })).status).toBe(200);
   expect(await work("59 minutes")).toBe("anyone there?");
   expect(await work("61 minutes")).toBe("I am back.");
-  await s.sql`update studio.conversations set ai_paused = true, opted_out = true where id = ${id}`;
-  await work("61 minutes");
-  expect((await s.sql`select ai_paused from studio.conversations where id = ${id}`)[0].ai_paused).toBe(true);
+
+  // Anything but a person's takeover stays paused until staff resume it.
+  const staysPaused = async () => {
+    const calls = s.state.aiCalls.length;
+    await work("61 minutes");
+    const [{ ai_paused }] = await s.sql`select ai_paused from studio.conversations where id = ${id}`;
+    return ai_paused && s.state.aiCalls.length === calls;
+  };
+  const pausedFor = (reason: string | null, optedOut = false) => s.sql`update studio.conversations set ai_paused = true, paused_for = ${reason}, opted_out = ${optedOut} where id = ${id}`;
+  await pausedFor("human", true); // The customer wrote STOP before a person took over.
+  expect(await staysPaused()).toBe(true);
+  await pausedFor(null);
+  expect(await staysPaused()).toBe(true);
+  await s.admin("PATCH", `/businesses/${s.eib}`, { monthly_limit_usd: 0 });
+  await pausedFor("human"); // Over the limit now.
+  expect(await staysPaused()).toBe(true);
+  await pausedFor(null);
+  await s.agent("POST", `/businesses/${s.eib}/conversations/${id}/resume`); await s.settle();
+  await chat.say("one more thing"); // The limit pauses the chat and opens a ticket.
+  expect((await s.sql`select ai_paused, paused_for from studio.conversations where id = ${id}`)[0]).toEqual({ ai_paused: true, paused_for: "limit" });
+  await s.admin("PATCH", `/businesses/${s.eib}`, { monthly_limit_usd: 5 });
+  expect(await staysPaused()).toBe(true);
+  await s.agent("POST", `/businesses/${s.eib}/conversations/${id}/take-over`); // Its limit ticket is still not resolved.
+  expect(await staysPaused()).toBe(true);
+  await s.sql`update studio.handovers set status = 'resolved', resolved_at = now() where conversation_id = ${id}`;
+  expect(await staysPaused()).toBe(false);
   await s.admin("PATCH", `/businesses/${s.eib}`, { resume_after_minutes: null });
 });
 

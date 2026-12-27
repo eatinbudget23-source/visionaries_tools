@@ -90,6 +90,7 @@ export async function openHandover(
   const pause = PAUSES_AI.includes(reason);
   await tx`
     update studio.conversations set ai_paused = ai_paused or ${pause}, paused_at = case when ${pause} then now() else paused_at end,
+      paused_for = case when ${pause} then 'limit' else paused_for end,
       status = case when status = 'human' then status else 'waiting' end
     where id = ${conversationId}`;
   return ticket?.number ?? null;

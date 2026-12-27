@@ -40,7 +40,7 @@ A number that is not marked as a test number cannot be turned on until the secre
 
 ## Connection health
 
-Each connected Meta number is checked once an hour, within a minute after a new credential is saved, and at once after a refused message. The WhatsApp page shows when the access token ends, the last message received, the last reply delivered and what is wrong. A token that ends within 24 hours gives a warning. When a number gets worse, the team receives one email, if email is set up, and System health lists it.
+Each connected Meta number is checked once an hour, within a minute after a new credential is saved, and again after a refused message, at most every five minutes. The WhatsApp page shows when the access token ends, the last message received, the last reply delivered and what is wrong. A token that ends within 24 hours gives a warning. When a number gets worse, the team receives one email, if email is set up, and System health lists it.
 
 Meta reports the end date only when it can look the token up. That works best with the Meta app ID saved on the number.
 

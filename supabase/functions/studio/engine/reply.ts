@@ -297,8 +297,9 @@ async function sendFailed(deps: Deps, job: Job, messageId: string, result: SendR
   await logError(deps.db, job.business_id, "send", result.error);
   if (result.outcome === "retry" && job.attempts < MAX_ATTEMPTS) return retryOrHandOver(deps, job, result.error);
   await deps.db.tenant(job.business_id, async (tx) => {
-    // A refused message can mean that the access token has ended, so the number is checked again at once.
-    await tx`update studio.channels set checked_at = null where id = (select channel_id from studio.conversations where id = ${job.conversation_id})`;
+    // A refused message can mean that the access token has ended, so the number is checked again, at most every five minutes.
+    await tx`update studio.channels set checked_at = null
+      where id = (select channel_id from studio.conversations where id = ${job.conversation_id}) and checked_at < now() - interval '5 minutes'`;
     await tx`update studio.messages set status = 'failed' where id = ${messageId} and status = 'sending'`;
     await tx`update studio.jobs set status = 'failed', locked_until = null, last_error = ${result.error} where id = ${job.id}`;
     await openHandover(tx, job.business_id, job.conversation_id, "delivery_problem", result.error);

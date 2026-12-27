@@ -132,7 +132,7 @@ async function saveEcho(tx: Tx, channel: Channel, echo: BusinessMessage): Promis
     on conflict (business_id, provider_message_id) do nothing returning id`;
   if (!saved) return;
   await tx`update studio.messages set answered = true where conversation_id = ${conversation.id} and direction = 'in' and not answered`;
-  await tx`update studio.conversations set ai_paused = true, paused_at = now(), status = 'human', assigned_to = ${owner}, last_message_at = now() where id = ${conversation.id}`;
+  await tx`update studio.conversations set ai_paused = true, paused_at = now(), paused_for = 'human', status = 'human', assigned_to = ${owner}, last_message_at = now() where id = ${conversation.id}`;
   await tx`update studio.handovers set status = 'taken', handled_by = ${owner} where conversation_id = ${conversation.id} and status = 'open'`;
 }
 
