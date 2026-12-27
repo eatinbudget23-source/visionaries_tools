@@ -28,12 +28,14 @@ export async function webhook(req: Request, deps: Deps, channelId: string): Prom
 
   if (req.method === "GET") {
     const challenge = await provider.verifySubscription?.(new URL(req.url), secrets);
-    return challenge ? new Response(challenge) : new Response("Forbidden", { status: 403 });
+    return challenge ? new Response(challenge) : refuse(deps, channel, "Refused a webhook check: the verify token is not the saved one");
   }
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
   const raw = await readBody(req, 3_500_000); // Meta sends up to 3 MB.
-  if (!(await provider.authenticate(req.headers, raw, secrets))) return new Response("Forbidden", { status: 403 });
+  if (!(await provider.authenticate(req.headers, raw, secrets))) {
+    return refuse(deps, channel, "Refused a webhook call: its signature does not match. If customers get no replies, check the saved app secret");
+  }
 
   let payload: unknown;
   try {
@@ -66,6 +68,14 @@ export async function webhook(req: Request, deps: Deps, channelId: string): Prom
     );
   }
   return new Response("OK");
+}
+
+/** Shows a wrong credential under System health. Logged at most every ten minutes, because anyone can call this address. */
+async function refuse(deps: Deps, channel: Channel, reason: string): Promise<Response> {
+  const [recent] = await deps.db.system((tx) => tx`
+    select 1 from studio.error_log where business_id = ${channel.business_id} and message = ${reason} and created_at > now() - interval '10 minutes' limit 1`);
+  if (!recent) await logError(deps.db, channel.business_id, "webhook", reason);
+  return new Response("Forbidden", { status: 403 });
 }
 
 /** One Meta app can serve several numbers. A number is only accepted if it belongs to the same app. */

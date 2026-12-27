@@ -147,3 +147,34 @@ test("360dialog uses its own address, key and webhook token", async () => {
   await s.settle();
   expect(s.state.sent[0]).toMatchObject({ url: "https://waba-v2.360dialog.io/messages", headers: { "d360-api-key": "key-360-abc" } });
 });
+
+test("a customer with a username and no phone number gets an answer", async () => {
+  const { from: _, ...message } = text(id(), "username test").messages[0];
+  await s.incoming(eib, whatsapp(EIB, { messages: [{ ...message, from_user_id: "PK.123abc" }], contacts: [{ user_id: "PK.123abc", profile: { name: "Sana" } }] }));
+  await s.settle();
+  expect(s.state.sent[0].body).toMatchObject({ recipient: "PK.123abc" });
+  expect(s.state.sent[0].body).not.toHaveProperty("to");
+  expect((await s.sql`select name from studio.contacts where external_id = 'PK.123abc'`)[0].name).toBe("Sana");
+});
+
+test("a wrong app secret and an expired token are explained in the error list", async () => {
+  await s.sql`delete from studio.error_log`;
+  for (let i = 0; i < 3; i++) await s.incoming(eib, whatsapp(EIB, text(id(), "x", person())), "wrong-secret");
+  s.state.sendReplies = [Response.json({ error: { code: 190, message: "Session has expired" } }, { status: 401 })];
+  await s.incoming(eib, whatsapp(EIB, text(id(), "x", person()))); await s.settle();
+  const errors = (await s.sql`select message from studio.error_log order by id`).map((e) => e.message);
+  expect(errors).toEqual([expect.stringContaining("app secret"), expect.stringContaining("access token has expired")]);
+});
+
+test("switching a number on asks Meta to deliver its messages", async () => {
+  const { data } = await s.admin("POST", `/businesses/${s.eib}/channels`, { provider: "meta", phone_number_id: "60000006", waba_id: "777" });
+  const path = `/businesses/${s.eib}/channels/${data.id}`;
+  for (const [kind, value] of [["access_token", "token-6-abc"], ["app_secret", "secret-6-abc"], ["verify_token", "verify-6-abc"]]) await s.admin("PUT", `${path}/secret`, { kind, value });
+  const status = async () => (await s.sql`select status from studio.channels where id = ${data.id}`)[0].status;
+  s.state.sendReplies = [Response.json({ error: { message: "No permission" } }, { status: 403 })];
+  expect(await s.admin("PATCH", path, { status: "active" })).toMatchObject({ status: 409, data: { error: expect.stringContaining("No permission") } });
+  expect(await status()).toBe("inactive");
+  expect((await s.admin("PATCH", path, { status: "active" })).status).toBe(200);
+  expect(await status()).toBe("active");
+  expect(s.state.sent.at(-1)!.url).toBe("https://graph.facebook.com/v26.0/777/subscribed_apps");
+});

@@ -1,9 +1,20 @@
 import { hmacSha256, safeEqual } from "../crypto.ts";
 import { parseCloudApi, postText } from "./cloudApi.ts";
-import type { MessagingProvider } from "./types.ts";
+import type { CheckResult, MessagingProvider, Secrets } from "./types.ts";
 
 /** Direct connection to Meta's WhatsApp Cloud API. */
 export function metaProvider(graphVersion = "v26.0", fetcher: typeof fetch = fetch): MessagingProvider {
+  const graph = async (method: string, path: string, secrets: Secrets): Promise<CheckResult & { data: Record<string, unknown> }> => {
+    const res = await fetcher(`https://graph.facebook.com/${graphVersion}/${path}`, {
+      method,
+      headers: { authorization: `Bearer ${secrets.access_token ?? ""}` },
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
+    if (!res) return { ok: false, detail: "Meta did not answer. Please try again.", data: {} };
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, detail: res.ok ? "" : `Meta refused: ${String(data.error?.message ?? `HTTP ${res.status}`).slice(0, 300)}`, data };
+  };
+
   return {
     requiredSecrets: ["access_token", "app_secret", "verify_token"],
 
@@ -22,15 +33,20 @@ export function metaProvider(graphVersion = "v26.0", fetcher: typeof fetch = fet
     parse: parseCloudApi,
 
     async check(channel, secrets) {
-      const res = await fetcher(`https://graph.facebook.com/${graphVersion}/${channel.phoneNumberId}?fields=display_phone_number,verified_name`, {
-        headers: { authorization: `Bearer ${secrets.access_token ?? ""}` },
-        signal: AbortSignal.timeout(15_000),
-      }).catch(() => null);
-      if (!res) return { ok: false, detail: "Meta did not answer. Please try again." };
-      const data = await res.json().catch(() => ({}));
-      return res.ok
-        ? { ok: true, detail: `Connected to ${data.display_phone_number ?? "the number"}, ${data.verified_name ?? "no display name yet"}` }
-        : { ok: false, detail: `Meta refused: ${String(data.error?.message ?? `HTTP ${res.status}`).slice(0, 300)}` };
+      const number = await graph("GET", `${channel.phoneNumberId}?fields=display_phone_number,verified_name`, secrets);
+      if (!number.ok) return number;
+      const connected = `Connected to ${number.data.display_phone_number ?? "the number"}, ${number.data.verified_name ?? "no display name yet"}.`;
+      if (!channel.accountId) return { ok: true, detail: connected };
+      const apps = await graph("GET", `${channel.accountId}/subscribed_apps`, secrets);
+      if (!apps.ok) return { ok: false, detail: `${connected} The WhatsApp account could not be read. ${apps.detail}` };
+      const subscribed = Array.isArray(apps.data.data) && apps.data.data.length > 0;
+      return { ok: true, detail: `${connected} ${subscribed ? "Meta delivers its messages to your app." : "Turn it on to start receiving messages."}` };
+    },
+
+    async subscribe(channel, secrets) {
+      if (!channel.accountId) return { ok: true, detail: "" };
+      const { ok, detail } = await graph("POST", `${channel.accountId}/subscribed_apps`, secrets);
+      return { ok, detail };
     },
 
     sendText: (channel, to, body, secrets) =>

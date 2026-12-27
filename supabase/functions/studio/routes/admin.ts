@@ -446,18 +446,25 @@ const createChannel: Handler = async (call) => {
   });
 };
 
+const loadChannel = (call: Call) =>
+  tenant(call, async (tx) => {
+    const channel = found((await tx`select provider, phone_number_id, waba_id, is_test from studio.channels where id = ${call.id}`)[0]);
+    const provider = call.deps.messaging[channel.provider];
+    return { channel, provider, account: { phoneNumberId: channel.phone_number_id, accountId: channel.waba_id }, secrets: await loadSecrets(tx, call.id, provider) };
+  });
+
 const updateChannel: Handler = async (call) => {
   const { status } = await body(call, z.object({ status: z.enum(["active", "inactive"]) }));
+  if (status === "active") {
+    const { channel, provider, account, secrets } = await loadChannel(call);
+    if (!channel.is_test && !call.deps.settings.whatsappProduction) throw new HttpError(409, "Real WhatsApp numbers are switched off until Meta's approvals are in place. Use a test number.");
+    const missing = provider.requiredSecrets.filter((kind) => !secrets[kind]);
+    if (missing.length) throw new HttpError(409, `Add these first: ${missing.join(", ").replaceAll("_", " ")}`);
+    const subscribed = await provider.subscribe?.(account, secrets);
+    if (subscribed && !subscribed.ok) throw new HttpError(409, `The number stays off. ${subscribed.detail}`);
+  }
   return tenant(call, async (tx) => {
-    const channel = found((await tx`select provider, is_test from studio.channels where id = ${call.id}`)[0]);
-    if (status === "active") {
-      if (!channel.is_test && !call.deps.settings.whatsappProduction) throw new HttpError(409, "Real WhatsApp numbers are switched off until Meta's approvals are in place. Use a test number.");
-      const needed = call.deps.messaging[channel.provider].requiredSecrets;
-      const set = (await tx`select kind from studio.channel_secrets where channel_id = ${call.id}`).map((r) => r.kind);
-      const missing = needed.filter((kind) => !set.includes(kind));
-      if (missing.length) throw new HttpError(409, `Add these first: ${missing.join(", ").replaceAll("_", " ")}`);
-    }
-    await tx`update studio.channels set status = ${status} where id = ${call.id}`;
+    found((await tx`update studio.channels set status = ${status} where id = ${call.id} returning id`)[0]);
     await audit(tx, call, `channel.${status}`, call.id);
     return { ok: true };
   });
@@ -475,13 +482,9 @@ const setSecret: Handler = async (call) => {
 };
 
 const checkChannel: Handler = async (call) => {
-  const { channel, secrets } = await tenant(call, async (tx) => {
-    const channel = found((await tx`select provider, phone_number_id from studio.channels where id = ${call.id}`)[0]);
-    return { channel, secrets: await loadSecrets(tx, call.id, call.deps.messaging[channel.provider]) };
-  });
-  const provider = call.deps.messaging[channel.provider];
+  const { provider, account, secrets } = await loadChannel(call);
   if (!provider.check) return { ok: false, detail: "This provider has no connection check. Send a test message instead." };
-  return provider.check({ phoneNumberId: channel.phone_number_id }, secrets);
+  return provider.check(account, secrets);
 };
 
 // Demo links and widget --------------------------------------------------------------------

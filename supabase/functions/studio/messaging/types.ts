@@ -8,8 +8,21 @@ export interface MessagingProvider {
   authenticate(headers: Headers, rawBody: Uint8Array, secrets: Secrets): Promise<boolean>;
   parse(payload: unknown): WebhookBatch[];
   /** Asks the provider about the number, to prove that the saved credentials work. Sends nothing. */
-  check?(channel: { phoneNumberId: string }, secrets: Secrets): Promise<{ ok: boolean; detail: string }>;
+  check?(channel: ProviderAccount, secrets: Secrets): Promise<CheckResult>;
+  /** Asks the provider to deliver the account's messages to our app. Runs when a number is switched on. */
+  subscribe?(channel: ProviderAccount, secrets: Secrets): Promise<CheckResult>;
   sendText(channel: { phoneNumberId: string }, to: string, body: string, secrets: Secrets): Promise<SendResult>;
+}
+
+export interface ProviderAccount {
+  phoneNumberId: string;
+  /** Meta calls it the WhatsApp Business Account ID. Empty when it was not entered. */
+  accountId: string;
+}
+
+export interface CheckResult {
+  ok: boolean;
+  detail: string;
 }
 
 export type SecretKind = "access_token" | "app_secret" | "verify_token" | "api_key" | "webhook_token";

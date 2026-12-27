@@ -110,7 +110,7 @@ test("a real WhatsApp number stays off until production is enabled", async () =>
   for (const kind of ["access_token", "app_secret", "verify_token"]) await s.admin("PUT", `${eib}/${data.id}/secret`, { kind, value: "12345678" });
   expect((await s.admin("PATCH", `${eib}/${data.id}`, { status: "active" })).status).toBe(409);
   s.state.sendReplies = [Response.json({ display_phone_number: "+1 555", verified_name: "Test" }), Response.json({ error: { message: "Invalid token" } }, { status: 401 })];
-  expect((await s.admin("POST", `${eib}/${data.id}/check`)).data).toEqual({ ok: true, detail: "Connected to +1 555, Test" });
+  expect((await s.admin("POST", `${eib}/${data.id}/check`)).data).toEqual({ ok: true, detail: "Connected to +1 555, Test." });
   expect((await s.admin("POST", `${eib}/${data.id}/check`)).data.ok).toBe(false);
 });
 
