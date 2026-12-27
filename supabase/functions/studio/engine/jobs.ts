@@ -76,15 +76,23 @@ const PAUSES_AI = ["spending_limit", "plan_limit"];
 export async function openHandover(
   tx: Tx, businessId: string, conversationId: string, reason: string, details = "", orderNumber = "",
 ): Promise<void> {
-  await tx`
-    insert into studio.handovers (business_id, conversation_id, reason, details, order_number)
-    values (${businessId}, ${conversationId}, ${reason}, ${details.slice(0, 500)}, ${orderNumber})
-    on conflict (conversation_id) where status <> 'resolved' do update
-      set reason = case when handovers.reason = ${MISSING_FACT} then excluded.reason else handovers.reason end,
-        order_number = case when handovers.order_number = '' then excluded.order_number else handovers.order_number end,
-        details = case when handovers.reason in (${MISSING_FACT}, excluded.reason) and handovers.order_number in ('', excluded.order_number) then excluded.details
-          else left(handovers.details || ' Also: ' || replace(excluded.reason, '_', ' ') || ' ' || excluded.order_number || '. ' || excluded.details, 1000) end
-      where excluded.reason <> ${MISSING_FACT} or handovers.reason = ${MISSING_FACT}`;
+  // Finds the open request by hand, so this works both before and after the change to several requests per chat.
+  await tx`select 1 from studio.conversations where id = ${conversationId} for update`;
+  const [open] = await tx`select id from studio.handovers where conversation_id = ${conversationId} and status <> 'resolved' order by created_at limit 1`;
+  const text = details.slice(0, 500);
+  if (!open) {
+    await tx`
+      insert into studio.handovers (business_id, conversation_id, reason, details, order_number)
+      values (${businessId}, ${conversationId}, ${reason}, ${text}, ${orderNumber})`;
+  } else {
+    await tx`
+      update studio.handovers h set
+        reason = case when reason = ${MISSING_FACT} then ${reason} else reason end,
+        order_number = case when order_number = '' then ${orderNumber} else order_number end,
+        details = case when reason in (${MISSING_FACT}, ${reason}) and order_number in ('', ${orderNumber}) then ${text}
+          else left(details || ' Also: ' || replace(${reason}::text, '_', ' ') || ' ' || ${orderNumber}::text || '. ' || ${text}::text, 1000) end
+      where id = ${open.id} and (${reason} <> ${MISSING_FACT} or reason = ${MISSING_FACT})`;
+  }
   await tx`
     update studio.conversations set ai_paused = ai_paused or ${PAUSES_AI.includes(reason)}, status = case when status = 'human' then status else 'waiting' end
     where id = ${conversationId}`;
