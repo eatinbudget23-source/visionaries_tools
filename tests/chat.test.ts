@@ -35,6 +35,7 @@ test("a reply that breaks the rules is rewritten once, then handed to staff", as
 });
 
 test("an order request goes to the team while the AI answers other questions", async () => {
+  await s.settle(); // Alerts from the test before this one.
   s.state.emails = [];
   const chat = await s.chat(s.eib);
   const inbox = async () => (await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`)).data[0];
