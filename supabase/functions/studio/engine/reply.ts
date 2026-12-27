@@ -170,17 +170,18 @@ async function compose(deps: Deps, job: Job, context: Context): Promise<Outcome>
     }
     // The latest message decides the script; the whole visible chat may supply an order number.
     problems = problemsWith(draft, business, entries, customerText, pending);
-    if (problems.length === 0) return { reply: draft.reply.trim(), draft, handover: handoverFor(draft, conversation) };
+    if (problems.length === 0) return { reply: draft.reply.trim(), draft, handover: handoverFor(draft) };
   }
   return giveUp("answer_not_verified", problems.join(" "));
 }
 
 /** Rules that hold whatever the model decided. */
-function handoverFor(draft: Draft, conversation: Conversation): Outcome["handover"] {
+function handoverFor(draft: Draft): Outcome["handover"] {
   const details = draft.handover_reason || draft.summary;
   if (draft.request_type === "human_request") return { reason: "human_request", details };
+  // The AI goes on after a request, so an earlier order number must not turn a new question into the same request.
   const needsStaff = ["order_status", "cancellation", "refund", "complaint"].includes(draft.request_type);
-  if (needsStaff && (draft.order_number || conversation.order_number)) return { reason: draft.request_type, details };
+  if (needsStaff && draft.order_number) return { reason: draft.request_type, details };
   if (draft.handover) return { reason: needsStaff ? draft.request_type : MISSING_FACT, details };
   return null;
 }

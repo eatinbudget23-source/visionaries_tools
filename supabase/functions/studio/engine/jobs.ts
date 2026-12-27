@@ -69,7 +69,10 @@ export async function recoverJobs(db: Db): Promise<void> {
 /** The team should add a fact, but the AI can go on with the rest of the chat, such as collecting contact details. */
 export const MISSING_FACT = "unanswered_question";
 
-/** Tells the team that a chat needs them. The AI then stops answering in it, unless only a fact was missing. */
+/** At a limit the AI cannot answer anything, so it stops. Any other request leaves it answering until a person takes over. */
+const PAUSES_AI = ["spending_limit", "plan_limit"];
+
+/** Tells the team that a chat needs them. */
 export async function openHandover(
   tx: Tx, businessId: string, conversationId: string, reason: string, details = "", orderNumber = "",
 ): Promise<void> {
@@ -77,9 +80,12 @@ export async function openHandover(
     insert into studio.handovers (business_id, conversation_id, reason, details, order_number)
     values (${businessId}, ${conversationId}, ${reason}, ${details.slice(0, 500)}, ${orderNumber})
     on conflict (conversation_id) where status <> 'resolved' do update
-      set reason = excluded.reason, details = excluded.details, order_number = excluded.order_number
-      where handovers.reason = ${MISSING_FACT}`;
+      set reason = case when handovers.reason = ${MISSING_FACT} then excluded.reason else handovers.reason end,
+        order_number = case when handovers.order_number = '' then excluded.order_number else handovers.order_number end,
+        details = case when handovers.reason in (${MISSING_FACT}, excluded.reason) and handovers.order_number in ('', excluded.order_number) then excluded.details
+          else left(handovers.details || ' Also: ' || replace(excluded.reason, '_', ' ') || ' ' || excluded.order_number || '. ' || excluded.details, 1000) end
+      where excluded.reason <> ${MISSING_FACT} or handovers.reason = ${MISSING_FACT}`;
   await tx`
-    update studio.conversations set ai_paused = ai_paused or ${reason !== MISSING_FACT}, status = case when status = 'human' then status else 'waiting' end
+    update studio.conversations set ai_paused = ai_paused or ${PAUSES_AI.includes(reason)}, status = case when status = 'human' then status else 'waiting' end
     where id = ${conversationId}`;
 }

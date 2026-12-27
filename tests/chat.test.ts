@@ -29,7 +29,7 @@ test("a reply that breaks the rules is rewritten once, then handed to staff", as
   s.state.drafts = [draft({ reply: "Your refund is approved." })];
   const reply = await chat.say("mujhe refund chahiye, kab hai?");
   expect(last(reply).body).toMatch(/Hamari team/);
-  expect(reply.data.with_team).toBe(true);
+  expect(reply.data.with_team).toBe(false);
   const [handover] = await s.sql`select reason from studio.handovers order by created_at desc limit 1`;
   expect(handover.reason).toBe("answer_not_verified");
 });
@@ -41,11 +41,18 @@ test("an order question is handed over once the order number is known", async ()
     draft({ request_type: "order_status", reply: "Thanks, our team will check order 7788.", order_number: "7788" }),
   ];
   expect((await chat.say("where is my order")).data.with_team).toBe(false);
-  expect((await chat.say("7788")).data.with_team).toBe(true); // Even though the model did not ask for it.
+  expect((await chat.say("7788")).data.with_team).toBe(false); // Even though the model did not ask for it.
   const { data } = await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`);
   expect(data[0]).toMatchObject({ reason: "order_status", order_number: "7788", status: "waiting" });
 
-  // While staff have it, the AI stays quiet.
+  // The AI goes on with other questions, until a person takes over.
+  s.state.drafts = [draft({ request_type: "seller_registration", reply: "Happy to help you register." })];
+  expect(last(await chat.say("I want to register")).body).toBe("Happy to help you register.");
+  s.state.drafts = [draft({ request_type: "refund", order_number: "9900", reply: "Passed to the team." })];
+  await chat.say("refund 9900");
+  const { data: [both] } = await s.agent("GET", `/businesses/${s.eib}/conversations?filter=waiting`);
+  expect(both).toMatchObject({ reason: "order_status", details: expect.stringContaining("Also: refund 9900"), ai_paused: false });
+  await s.agent("POST", `/businesses/${s.eib}/conversations/${data[0].id}/take-over`);
   const calls = s.state.aiCalls.length;
   await chat.say("hello?");
   expect(s.state.aiCalls).toHaveLength(calls);
@@ -138,7 +145,7 @@ test("an AI outage is retried and then handed over", async () => {
     await s.sql`update studio.jobs set run_after = now() where status = 'queued'`;
     await s.call("POST", "/worker", undefined, { authorization: "Bearer worker-secret" });
   }
-  expect((await chat.read()).data.with_team).toBe(true);
+  expect((await s.sql`select reason from studio.handovers order by created_at desc limit 1`)[0].reason).toBe("assistant_problem");
   expect(s.state.aiCalls).toHaveLength(4);
   expect((await s.call("POST", "/worker", undefined, { authorization: "Bearer wrong" })).status).toBe(403);
 });
@@ -160,6 +167,6 @@ test("a missing fact alerts the team while the AI goes on, until something needs
   expect(await waiting()).toMatchObject({ reason: "unanswered_question", status: "waiting", ai_paused: false });
 
   s.state.drafts = [draft({ request_type: "human_request", reply: "I'll pass this to the team." })];
-  expect((await chat.say("I want to talk to a person")).data.with_team).toBe(true);
-  expect(await waiting()).toMatchObject({ reason: "human_request", ai_paused: true });
+  expect((await chat.say("I want to talk to a person")).data.with_team).toBe(false);
+  expect(await waiting()).toMatchObject({ reason: "human_request", ai_paused: false });
 });
