@@ -1,0 +1,337 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/theme.json",
+  "version": 3,
+  "settings": {
+    "appearanceTools": true,
+    "useRootPaddingAwareAlignments": true,
+    "layout": {
+      "contentSize": "720px",
+      "wideSize": "1180px"
+    },
+    "color": {
+      "defaultPalette": false,
+      "defaultGradients": false,
+      "palette": [
+        {
+          "slug": "ink",
+          "color": "#14282b",
+          "name": "Ink"
+        },
+        {
+          "slug": "soft",
+          "color": "#4b6163",
+          "name": "Soft ink"
+        },
+        {
+          "slug": "line",
+          "color": "#d3dddc",
+          "name": "Line"
+        },
+        {
+          "slug": "ground",
+          "color": "#eff4f3",
+          "name": "Ground"
+        },
+        {
+          "slug": "sheet",
+          "color": "#ffffff",
+          "name": "Sheet"
+        },
+        {
+          "slug": "teal",
+          "color": "#0d5c5a",
+          "name": "Teal"
+        },
+        {
+          "slug": "teal-dark",
+          "color": "#083f3e",
+          "name": "Dark teal"
+        },
+        {
+          "slug": "teal-wash",
+          "color": "#dcebe9",
+          "name": "Teal wash"
+        },
+        {
+          "slug": "marigold",
+          "color": "#f0a81c",
+          "name": "Marigold"
+        },
+        {
+          "slug": "marigold-wash",
+          "color": "#fdf0d2",
+          "name": "Marigold wash"
+        },
+        {
+          "slug": "marigold-ink",
+          "color": "#714a00",
+          "name": "Marigold ink"
+        }
+      ]
+    },
+    "typography": {
+      "defaultFontSizes": false,
+      "fluid": true,
+      "fontFamilies": [
+        {
+          "slug": "hanken-grotesk",
+          "name": "Hanken Grotesk",
+          "fontFamily": "\"Hanken Grotesk\", system-ui, sans-serif",
+          "fontFace": [
+            {
+              "fontFamily": "Hanken Grotesk",
+              "fontStyle": "normal",
+              "fontWeight": "100 900",
+              "fontDisplay": "swap",
+              "src": [
+                "file:./assets/fonts/hanken-grotesk-latin-wght-normal.woff2"
+              ]
+            }
+          ]
+        },
+        {
+          "slug": "system",
+          "name": "System",
+          "fontFamily": "system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif"
+        }
+      ],
+      "fontSizes": [
+        {
+          "slug": "small",
+          "name": "Small",
+          "size": "14px",
+          "fluid": false
+        },
+        {
+          "slug": "medium",
+          "name": "Medium",
+          "size": "17px",
+          "fluid": false
+        },
+        {
+          "slug": "large",
+          "name": "Large",
+          "size": "22px",
+          "fluid": {
+            "min": "19px",
+            "max": "22px"
+          }
+        },
+        {
+          "slug": "x-large",
+          "name": "Extra large",
+          "size": "32px",
+          "fluid": {
+            "min": "26px",
+            "max": "32px"
+          }
+        },
+        {
+          "slug": "xx-large",
+          "name": "Huge",
+          "size": "52px",
+          "fluid": {
+            "min": "34px",
+            "max": "52px"
+          }
+        }
+      ]
+    },
+    "spacing": {
+      "units": [
+        "px",
+        "rem",
+        "%",
+        "vw"
+      ],
+      "spacingSizes": [
+        {
+          "slug": "20",
+          "name": "XS",
+          "size": "8px"
+        },
+        {
+          "slug": "30",
+          "name": "S",
+          "size": "16px"
+        },
+        {
+          "slug": "40",
+          "name": "M",
+          "size": "24px"
+        },
+        {
+          "slug": "50",
+          "name": "L",
+          "size": "clamp(32px, 5vw, 48px)"
+        },
+        {
+          "slug": "60",
+          "name": "XL",
+          "size": "clamp(48px, 8vw, 88px)"
+        }
+      ]
+    }
+  },
+  "styles": {
+    "color": {
+      "background": "var:preset|color|ground",
+      "text": "var:preset|color|ink"
+    },
+    "spacing": {
+      "padding": {
+        "left": "var:preset|spacing|30",
+        "right": "var:preset|spacing|30"
+      },
+      "blockGap": "var:preset|spacing|30"
+    },
+    "typography": {
+      "fontFamily": "var:preset|font-family|hanken-grotesk",
+      "fontSize": "var:preset|font-size|medium",
+      "lineHeight": "1.6"
+    },
+    "elements": {
+      "link": {
+        "color": {
+          "text": "var:preset|color|teal"
+        },
+        ":hover": {
+          "color": {
+            "text": "var:preset|color|teal-dark"
+          }
+        }
+      },
+      "heading": {
+        "typography": {
+          "fontWeight": "700",
+          "lineHeight": "1.2",
+          "letterSpacing": "-0.015em"
+        },
+        "color": {
+          "text": "var:preset|color|ink"
+        }
+      },
+      "h1": {
+        "typography": {
+          "fontSize": "var:preset|font-size|xx-large"
+        }
+      },
+      "h2": {
+        "typography": {
+          "fontSize": "var:preset|font-size|x-large"
+        }
+      },
+      "h3": {
+        "typography": {
+          "fontSize": "var:preset|font-size|large"
+        }
+      },
+      "button": {
+        "color": {
+          "background": "var:preset|color|teal",
+          "text": "var:preset|color|sheet"
+        },
+        "border": {
+          "radius": "8px"
+        },
+        "spacing": {
+          "padding": {
+            "top": "10px",
+            "bottom": "10px",
+            "left": "20px",
+            "right": "20px"
+          }
+        },
+        "typography": {
+          "fontWeight": "600"
+        },
+        ":hover": {
+          "color": {
+            "background": "var:preset|color|teal-dark",
+            "text": "var:preset|color|sheet"
+          }
+        }
+      },
+      "caption": {
+        "color": {
+          "text": "var:preset|color|soft"
+        },
+        "typography": {
+          "fontSize": "var:preset|font-size|small"
+        }
+      }
+    },
+    "blocks": {
+      "core/site-title": {
+        "typography": {
+          "fontWeight": "700",
+          "fontSize": "var:preset|font-size|large"
+        },
+        "elements": {
+          "link": {
+            "color": {
+              "text": "currentColor"
+            }
+          }
+        }
+      },
+      "core/navigation": {
+        "elements": {
+          "link": {
+            "color": {
+              "text": "currentColor"
+            }
+          }
+        }
+      },
+      "core/post-date": {
+        "color": {
+          "text": "var:preset|color|soft"
+        },
+        "typography": {
+          "fontSize": "var:preset|font-size|small"
+        }
+      },
+      "core/quote": {
+        "border": {
+          "left": {
+            "color": "var:preset|color|marigold",
+            "width": "4px",
+            "style": "solid"
+          }
+        },
+        "spacing": {
+          "padding": {
+            "left": "var:preset|spacing|30"
+          }
+        }
+      },
+      "core/separator": {
+        "color": {
+          "text": "var:preset|color|line"
+        }
+      }
+    }
+  },
+  "templateParts": [
+    {
+      "name": "header",
+      "title": "Header",
+      "area": "header"
+    },
+    {
+      "name": "footer",
+      "title": "Footer",
+      "area": "footer"
+    }
+  ],
+  "customTemplates": [
+    {
+      "name": "page-no-title",
+      "title": "Page without title (landing)",
+      "postTypes": [
+        "page"
+      ]
+    }
+  ]
+}
