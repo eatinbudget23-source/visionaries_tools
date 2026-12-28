@@ -100,6 +100,20 @@ test("a number reaches only its own business", async () => {
   expect(row.business_id).toBe(s.visionaries);
 });
 
+test("STOP still counts after staff take over and close the chat, until they hand it back to the AI", async () => {
+  const from = person();
+  await s.incoming(eib, whatsapp(EIB, text(id(), "Stop.", from))); await s.settle();
+  const [c] = await s.sql`select c.id from studio.conversations c join studio.contacts t on t.id = c.contact_id where t.external_id = ${from}`;
+  const path = `/businesses/${s.eib}/conversations/${c.id}`;
+  await s.agent("POST", `${path}/take-over`); await s.agent("POST", `${path}/close`);
+  await s.sql`update studio.conversations set ai_paused = false where id = ${c.id}`; // What the version before this one did.
+  const calls = s.state.aiCalls.length;
+  await s.incoming(eib, whatsapp(EIB, text(id(), "hello again", from))); await s.settle();
+  expect(s.state.aiCalls).toHaveLength(calls);
+  await s.agent("POST", `${path}/resume`); await s.settle();
+  expect(s.state.aiCalls).toHaveLength(calls + 1);
+});
+
 test("STOP is respected", async () => {
   const from = person();
   await s.incoming(eib, whatsapp(EIB, text(id(), "STOP", from)));

@@ -16,9 +16,33 @@ comment on column studio.conversations.paused_for is 'human: a person has the ch
 comment on column studio.conversations.opted_out is 'The customer wrote STOP. Only staff can clear this.';
 update studio.conversations c set paused_at = now(),
   paused_for = case when status = 'human' then 'human'
-    when exists (select 1 from studio.handovers h where h.conversation_id = c.id and h.status <> 'resolved' and h.reason in ('spending_limit', 'plan_limit')) then 'limit' end,
-  opted_out = exists (select 1 from studio.messages m where m.conversation_id = c.id and m.direction = 'in' and m.body ~* '^\s*(stop|unsubscribe)\s*[.!]?\s*$')
+    when exists (select 1 from studio.handovers h where h.conversation_id = c.id and h.status <> 'resolved' and h.reason in ('spending_limit', 'plan_limit')) then 'limit' end
 where ai_paused;
+
+-- A STOP on WhatsApp counts until staff hand the chat back to the AI, also where staff only closed the chat since.
+update studio.conversations c set opted_out = true, ai_paused = true, paused_at = coalesce(paused_at, now())
+where channel_id is not null and exists (
+  select 1 from studio.messages m where m.conversation_id = c.id and m.direction = 'in' and m.body ~* '^\s*(stop|unsubscribe)\s*[.!]?\s*$'
+    and not exists (select 1 from studio.audit_log a where a.subject = c.id::text and a.action = 'conversation.resume_ai' and a.created_at > m.created_at));
+
+-- The database keeps to it whichever version of the app is running.
+create function studio.note_opt_out() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  update studio.conversations set opted_out = true, ai_paused = true where id = new.conversation_id and channel_id is not null;
+  return null;
+end $$;
+create trigger note_opt_out after insert on studio.messages for each row
+  when (new.direction = 'in' and new.body ~* '^\s*(stop|unsubscribe)\s*[.!]?\s*$') execute function studio.note_opt_out();
+create function studio.keep_opt_out() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.ai_paused := true;
+  return new;
+end $$;
+create trigger keep_opt_out before update on studio.conversations for each row
+  when (new.opted_out and not new.ai_paused) execute function studio.keep_opt_out();
+revoke all on function studio.note_opt_out(), studio.keep_opt_out() from public;
 
 alter table studio.businesses
   add column resume_after_minutes integer check (resume_after_minutes between 5 and 10080),
