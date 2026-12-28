@@ -22,6 +22,8 @@ a.primary { background: var(--teal); color: #fff; text-decoration: none; border-
 a.primary:hover { background: var(--teal-dark); }
 button.primary { background: var(--teal); border-color: var(--teal); color: #fff; }
 button.primary:hover:not(:disabled) { background: var(--teal-dark); }
+button.danger { background: var(--red); border-color: var(--red); color: #fff; }
+button.danger:hover:not(:disabled) { background: #842019; }
 input:not([type=checkbox]), select, textarea { width: 100%; padding: 8px 11px; border: 1px solid #9db0af; border-radius: 8px; background: var(--sheet); }
 textarea { resize: vertical; min-height: 84px; }
 :focus-visible { outline: 3px solid var(--marigold); outline-offset: 2px; }
@@ -35,6 +37,7 @@ textarea { resize: vertical; min-height: 84px; }
 .side label { padding: 16px 10px 8px; font-size: 13px; color: #b5d0ce; }
 .side select { margin-top: 5px; background: #0d5c5a; border-color: #4b8a87; color: #fff; }
 .side .foot { margin-top: auto; padding: 14px 10px 0; font-size: 13px; color: #b5d0ce; overflow-wrap: anywhere; }
+.side .foot a { display: inline; padding: 0; text-decoration: underline; margin-right: 12px; }
 .side .foot button { background: none; border: 0; padding: 0; color: #fff; text-decoration: underline; }
 .count { background: var(--marigold); color: #2c1d00; border-radius: 10px; padding: 0 8px; font-size: 13px; font-weight: 700; }
 
@@ -93,6 +96,7 @@ legend { font-weight: 600; padding: 0 0 6px; }
 .bubble.staff .words { background: var(--marigold-wash); }
 .bubble small { display: block; margin-top: 3px; }
 .bubble.out small { text-align: right; }
+.arabic { font-size: 16px; line-height: 1.8; }
 .urdu { font-family: "Noto Nastaliq Urdu", serif; line-height: 2.25; font-size: 16px; }
 .reply { padding: 14px 18px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: flex-end; }
 .reply textarea { min-height: 46px; height: 46px; }
@@ -119,3 +123,12 @@ legend { font-weight: 600; padding: 0 0 6px; }
   .talk-log { max-height: 60vh; }
   .line { grid-template-columns: 1fr; }
 }
+
+.steps { margin: 0; padding: 0; list-style: none; }
+.facts { display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 0; }
+.facts dt { font-size: 13px; color: var(--soft); }
+.facts dd { margin: 0; font-weight: 550; }
+.row input.search { width: 260px; max-width: 100%; }
+.resolve { flex-basis: 100%; }
+summary { cursor: pointer; }
+details .stack { margin-top: 12px; }

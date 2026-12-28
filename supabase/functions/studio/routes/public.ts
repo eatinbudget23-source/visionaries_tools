@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { randomToken, sha256 } from "../crypto.ts";
 import type { Tx } from "../db.ts";
-import type { Deps } from "../deps.ts";
+import { type Deps, logError } from "../deps.ts";
 import { HttpError, json, readJson } from "../http.ts";
+import { alertTeam } from "../engine/alerts.ts";
 import { claimJob, enqueueReply } from "../engine/jobs.ts";
 import { runJob } from "../engine/reply.ts";
 
@@ -45,6 +46,7 @@ const cors = (origin: string): Record<string, string> => ({
 
 async function route(req: Request, deps: Deps, path: string, origin: string): Promise<Response> {
   if (req.method === "POST" && path === "/session") return start(req, deps, origin);
+  if (req.method === "GET" && path === "/status") return status(req, deps, origin);
   if (req.method === "POST" && path === "/messages") return send(req, deps, origin);
   if (req.method === "GET" && path === "/messages") return list(req, deps, origin);
   throw new HttpError(404, "Not found");
@@ -53,7 +55,7 @@ async function route(req: Request, deps: Deps, path: string, origin: string): Pr
 const LINK_OK = "l.active and (l.expires_at is null or l.expires_at > now()) and b.status = 'active'";
 
 function checkOrigin(link: Link, origin: string, deps: Deps): void {
-  if (origin && origin === deps.settings.dashboardOrigin) return;
+  if (deps.settings.dashboardOrigins.includes(origin)) return;
   if (link.kind === "demo" || !link.allowed_origins.includes(origin)) throw new HttpError(403, "This chat is not enabled for this website");
 }
 
@@ -68,17 +70,31 @@ async function addressKey(req: Request): Promise<string> {
   return (await sha256(address)).slice(0, 24);
 }
 
+type NamedLink = Link & { name: string; greeting: string };
+
+async function findLink(deps: Deps, token: string, origin: string): Promise<NamedLink> {
+  const link = await deps.db.system(async (tx) => (await tx<NamedLink[]>`
+    select l.*, b.name, b.greeting from studio.web_links l join studio.businesses b on b.id = l.business_id
+    where l.token = ${token} and ${tx.unsafe(LINK_OK)}`)[0]);
+  if (!link) throw new HttpError(404, "This chat link is not available");
+  checkOrigin(link, origin, deps);
+  return link;
+}
+
+/** Lets a website plugin check its connection key without starting a chat. */
+async function status(req: Request, deps: Deps, origin: string): Promise<Response> {
+  await count(deps, `status:${await addressKey(req)}`, 3600, 120, "Too many checks. Please try again later.");
+  const link = await findLink(deps, new URL(req.url).searchParams.get("token") ?? "", origin);
+  return json({ connected: true, name: link.name });
+}
+
 async function start(req: Request, deps: Deps, origin: string): Promise<Response> {
   const body = startBody.safeParse(await readJson(req, 2000));
   if (!body.success) throw new HttpError(404, "This chat link is not available");
   const address = await addressKey(req);
   // Counted in its own transaction, so a refused request still counts.
   await count(deps, `start:${address}`, 3600, 20, "Too many new chats. Please try again later.");
-  const link = await deps.db.system(async (tx) => (await tx<(Link & { name: string; greeting: string })[]>`
-    select l.*, b.name, b.greeting from studio.web_links l join studio.businesses b on b.id = l.business_id
-    where l.token = ${body.data.token} and ${tx.unsafe(LINK_OK)}`)[0]);
-  if (!link) throw new HttpError(404, "This chat link is not available");
-  checkOrigin(link, origin, deps);
+  const link = await findLink(deps, body.data.token, origin);
   // The address can be faked, so the link itself also has a ceiling on new chats.
   await count(deps, `start-link:${link.id}`, 86400, link.daily_message_limit, "This chat has reached today's limit. Please try again tomorrow.");
 
@@ -139,6 +155,7 @@ async function send(req: Request, deps: Deps, origin: string): Promise<Response>
   if (!waiting) {
     const job = await claimJob(deps.db, chat.conversation_id);
     if (job) await runJob(deps, job);
+    deps.background(alertTeam(deps).catch((error) => logError(deps.db, chat.business_id, "alert", error)));
   }
   return list(req, deps, origin);
 }

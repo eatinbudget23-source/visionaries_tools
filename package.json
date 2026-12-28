@@ -8,6 +8,8 @@
     "db": "bash scripts/local-db.sh",
     "dev": "node --experimental-strip-types scripts/dev-server.ts",
     "dashboard": "vite dashboard",
+    "release": "bash scripts/build-release.sh",
+    "plugin": "bash scripts/build-plugin.sh",
     "build": "vite build dashboard && vite build dashboard --config dashboard/vite.widget.config.ts"
   },
   "dependencies": {

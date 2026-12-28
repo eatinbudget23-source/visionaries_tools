@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react";
+import { scriptOf } from "./chat.ts";
 
 export const usd = (value: number) => `$${value.toFixed(value !== 0 && value < 0.1 ? 4 : 2)}`;
 export const when = (iso: string) => {
@@ -10,7 +11,7 @@ export const words = (key: string) => {
   const text = key.replaceAll("_", " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
-export const isUrdu = (text: string) => /[\u0600-\u06ff]/.test(text);
+export const scriptClass = (text: string) => ({ ur: "urdu", ar: "arabic", "": "" })[scriptOf(text)];
 
 export function Page({ title, intro, action, children }: { title: string; intro?: ReactNode; action?: ReactNode; children: ReactNode }) {
   return (
@@ -51,6 +52,13 @@ export function Action({ run, children, className = "" }: { run: () => Promise<u
       {error && <span className="action-error" role="alert">{error}</span>}
     </span>
   );
+}
+
+/** Asks once more before something that cannot be undone. */
+export function Confirm({ run, children, question }: { run: () => Promise<unknown>; children: ReactNode; question: string }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) return <button type="button" onClick={() => setAsking(true)}>{children}</button>;
+  return <span className="row"><small>{question}</small><Action className="danger" run={run}>{children}</Action><button type="button" onClick={() => setAsking(false)}>Keep</button></span>;
 }
 
 /** Collects named inputs and submits them. */

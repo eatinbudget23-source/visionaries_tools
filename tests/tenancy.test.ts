@@ -57,7 +57,7 @@ test("the admin API cannot reach a record through the wrong business", async () 
 
 test("secrets are never returned", async () => {
   const { data } = await s.admin("GET", `/businesses/${s.eib}/channels`);
-  expect(data[0].secrets_set).toEqual(["access_token", "app_secret", "verify_token"]);
+  expect(data.channels[0].secrets_set).toEqual(["access_token", "app_secret", "verify_token"]);
   expect(JSON.stringify(data)).not.toContain("meta-app-secret");
   const [log] = await s.sql`select string_agg(subject, ' ') as all from studio.audit_log`;
   expect(log.all).not.toContain("meta-app-secret");
@@ -74,7 +74,8 @@ test("staff rules", async () => {
 });
 
 test("agents can be created, edited and deactivated", async () => {
-  const model = { ai_provider: "openai", ai_model: "gpt-6-luna" };
+  const [{ id: client_id }] = await s.sql`select id from studio.clients limit 1`;
+  const model = { ai_provider: "openai", ai_model: "gpt-6-luna", client_id };
   const made = await s.admin("POST", "/businesses", { name: "Test Shop", slug: "test-shop", ...model, intents: [{ key: "help", description: "Help" }] });
   expect(made.status).toBe(200);
   expect((await s.admin("POST", "/businesses", { name: "Again", slug: "test-shop", ...model })).status).toBe(409);

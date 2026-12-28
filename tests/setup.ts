@@ -5,6 +5,7 @@ import { handle } from "../supabase/functions/studio/app.ts";
 import { hmacSha256 } from "../supabase/functions/studio/crypto.ts";
 import { connect } from "../supabase/functions/studio/db.ts";
 import type { Deps } from "../supabase/functions/studio/deps.ts";
+import type { Email } from "../supabase/functions/studio/email.ts";
 import type { Draft } from "../supabase/functions/studio/engine/prompt.ts";
 import { dialog360Provider } from "../supabase/functions/studio/messaging/dialog360.ts";
 import { metaProvider } from "../supabase/functions/studio/messaging/meta.ts";
@@ -55,6 +56,7 @@ export async function studio(name: string) {
     drafts: [draft()] as (Draft | null | Error | ((r: AiRequest) => Draft | Promise<Draft>))[],
     aiCalls: [] as AiRequest[],
     sent: [] as { url: string; headers: Record<string, string>; body: { to: string; text: { body: string } } }[],
+    emails: [] as Email[],
     /** Answers from WhatsApp. Empty means every send succeeds. */
     sendReplies: [] as (Response | Error)[],
   };
@@ -68,7 +70,7 @@ export async function studio(name: string) {
   };
   let sends = 0; // Counted apart from `sent`, which tests reset, because WhatsApp IDs never repeat.
   const fetcher = (async (to: string, init: RequestInit) => {
-    state.sent.push({ url: String(to), headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) });
+    state.sent.push({ url: String(to), headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body ?? "null")) });
     const next = state.sendReplies.shift();
     if (next instanceof Error) throw next;
     return next ?? Response.json({ messages: [{ id: `wamid.out.${++sends}` }] });
@@ -78,12 +80,16 @@ export async function studio(name: string) {
     db: connect(url, 6),
     ai: (provider) => (provider === "anthropic" || provider === "openai" ? ai : null),
     messaging: { meta: metaProvider("v26.0", fetcher), dialog360: dialog360Provider(fetcher) },
+    signup: null,
     verifyUser: async (token) => (token.includes("@") ? { id: uuidFor(token), email: token } : null),
     background: (work) => void background.push(work),
-    settings: { dashboardOrigin: DASHBOARD, platformLimitUsd: 100, debounceMs: 0 },
+    sendEmail: async (email) => void state.emails.push(email),
+    createLogin: async (email) => (email.startsWith("existing") ? null : "first-password"),
+    settings: { dashboardOrigins: [DASHBOARD], dashboardUrl: `${DASHBOARD}/`, whatsappProduction: false, platformLimitUsd: 100, debounceMs: 0 },
   };
   await sql`update studio.worker set secret = 'worker-secret'`;
-  await sql`insert into studio.staff (email, role) values ('admin@test.example', 'admin'), ('agent@test.example', 'agent')`;
+  await sql`insert into studio.staff (email, role) values ('admin@test.example', 'admin'), ('agent@test.example', 'member')`;
+  await sql`insert into studio.members (email, client_id, role) select 'agent@test.example', id, 'agent' from studio.clients`;
   const businesses = Object.fromEntries((await sql`select slug, id from studio.businesses`).map((r) => [r.slug, r.id as string]));
 
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -100,7 +106,7 @@ export async function studio(name: string) {
   const admin = as("admin@test.example");
 
   return {
-    sql, deps, state, call, admin, agent: as("agent@test.example"), as,
+    sql, deps, state, fetcher, call, admin, agent: as("agent@test.example"), as,
     eib: businesses["eat-in-budget"], visionaries: businesses.visionaries,
     settle: async () => { while (background.length) await background.shift(); },
     async approve(business: string, title: string) {
@@ -113,6 +119,7 @@ export async function studio(name: string) {
         await admin("PUT", `/businesses/${business}/channels/${data.id}/secret`, { kind, value });
       }
       await admin("PATCH", `/businesses/${business}/channels/${data.id}`, { status: "active" });
+      await sql`update studio.channels set checked_at = now() where id = ${data.id}`; // Keeps the hourly check out of other tests.
       return data.id as string;
     },
     async incoming(channel: string, payload: unknown, secret = APP_SECRET) {

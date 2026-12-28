@@ -66,15 +66,32 @@ export async function recoverJobs(db: Db): Promise<void> {
   });
 }
 
-/** Pauses AI for the conversation and puts it in the staff queue. */
+/** The team should add a fact to the knowledge. */
+export const MISSING_FACT = "unanswered_question";
+/** At a limit the AI cannot answer anything, so it stops instead of repeating the same sentence. */
+const PAUSES_AI = ["spending_limit", "plan_limit"];
+
+/**
+ * Opens a request for the team. The AI goes on answering other questions until a person takes over.
+ * Returns the ticket number, or null when the same request was already open.
+ */
 export async function openHandover(
   tx: Tx, businessId: string, conversationId: string, reason: string, details = "", orderNumber = "",
-): Promise<void> {
-  await tx`
+): Promise<number | null> {
+  const text = details.slice(0, 500);
+  await tx`select 1 from studio.conversations where id = ${conversationId} for update`; // One request at a time per chat.
+  const known = await tx`
+    update studio.handovers set details = case when reason = ${MISSING_FACT} and position(${text} in details) = 0
+      then left(details || ' ' || ${text}, 1000) else ${text} end
+    where conversation_id = ${conversationId} and reason = ${reason} and order_number = ${orderNumber} and status <> 'resolved' returning id`;
+  const [ticket] = known.length ? [] : await tx<{ number: number }[]>`
     insert into studio.handovers (business_id, conversation_id, reason, details, order_number)
-    values (${businessId}, ${conversationId}, ${reason}, ${details.slice(0, 500)}, ${orderNumber})
-    on conflict (conversation_id) where status <> 'resolved' do nothing`;
+    values (${businessId}, ${conversationId}, ${reason}, ${text}, ${orderNumber}) returning number`;
+  const pause = PAUSES_AI.includes(reason);
   await tx`
-    update studio.conversations set ai_paused = true, status = case when status = 'human' then status else 'waiting' end
+    update studio.conversations set ai_paused = ai_paused or ${pause}, paused_at = case when ${pause} then now() else paused_at end,
+      paused_for = case when ${pause} then 'limit' else paused_for end,
+      status = case when status = 'human' then status else 'waiting' end
     where id = ${conversationId}`;
+  return ticket?.number ?? null;
 }

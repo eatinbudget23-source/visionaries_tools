@@ -1,24 +1,34 @@
 import { type Business, useApi } from "../api.ts";
 import type { PageProps } from "../main.tsx";
-import { Loading, Page, usd } from "../ui.tsx";
+import { Loading, Page, usd, words } from "../ui.tsx";
 
 interface UsageData {
+  chats: { conversations: number; customer_messages: number; ai_replies: number; handovers: number; leads: number };
+  reasons: { reason: string; count: number }[];
+  languages: { language: string; count: number }[];
   months: { month: string; kind: "ai" | "message"; provider: string; model: string; events: number; input_tokens: number; output_tokens: number; cost_usd: number }[];
   days: { day: string; cost_usd: number }[];
   rates: { provider: string; usd_per_reply: number; free_per_month: number; verified_on: string; source_url: string; note: string }[];
 }
+const LANGUAGES: Record<string, string> = { en: "English", ar: "Arabic", ur: "Urdu", roman_ur: "Roman Urdu", other: "Other" };
 const n = (value: number) => value.toLocaleString("en-US");
 
 export function Usage({ business }: PageProps) {
   const { data, error } = useApi<UsageData>(`/businesses/${business}/usage`);
   const settings = useApi<Business>(`/businesses/${business}`);
-  if (!data || !settings.data) return <Page title="Usage and cost"><Loading error={error || settings.error} /></Page>;
+  if (!data || !settings.data) return <Page title="Analytics and cost"><Loading error={error || settings.error} /></Page>;
   const now = new Date().toISOString().slice(0, 7);
   const month = data.months.filter((m) => m.month === now).reduce((sum, m) => sum + m.cost_usd, 0);
   const limit = settings.data.monthly_limit_usd;
   const top = Math.max(...data.days.map((d) => d.cost_usd));
   return (
-    <Page title="Usage and cost" intro="Estimates from published prices. Provider invoices are the final word.">
+    <Page title="Analytics and cost" intro="Costs are estimates from published prices. Provider invoices are the final word.">
+      <div className="sheet pad stack">
+        <h2>Last 30 days</h2>
+        <p>{n(data.chats.conversations)} chats with {n(data.chats.customer_messages)} customer messages. The AI sent {n(data.chats.ai_replies)} replies, {n(data.chats.handovers)} chats went to a person, and {n(data.chats.leads)} leads were started.</p>
+        {data.reasons.length > 0 && <p><b>Why chats went to a person:</b> {data.reasons.map((r) => `${words(r.reason)} ${r.count}`).join(", ")}</p>}
+        {data.languages.length > 0 && <p><b>Languages:</b> {data.languages.map((l) => `${LANGUAGES[l.language] ?? l.language} ${l.count}`).join(", ")}</p>}
+      </div>
       <div className="sheet pad stack">
         <h2>{usd(month)} spent this month, limit {usd(limit)}</h2>
         <div className={`meter ${month > limit * 0.8 ? "high" : ""}`}><i style={{ width: `${limit ? Math.min(100, (month / limit) * 100) : 100}%` }} /></div>

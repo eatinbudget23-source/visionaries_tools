@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Business, Entry } from "../supabase/functions/studio/engine/prompt.ts";
-import { guessLanguage } from "../supabase/functions/studio/engine/reply.ts";
+import { expectedScript, guessLanguage, isNeutral } from "../supabase/functions/studio/engine/language.ts";
 import { normalizeDigits, problemsWith } from "../supabase/functions/studio/engine/validate.ts";
 import { draft } from "./setup.ts";
 
@@ -22,6 +22,9 @@ test.each([
   ["asking about a refund", "Do you need a refund? Please share your order number.", [], "refund"],
   ["describing the refund process", "Refund requests are reviewed case by case by our team.", ["K3"], "refund policy"],
   ["refusing to promise", "I cannot confirm that your refund is approved. Our team will check.", ["K3"], "is my refund approved?"],
+  ["Arabic with a cited price", "الحد الأدنى للطلب هو ٢٥٠ روبية.", ["K2"], "ما هو الحد الأدنى للطلب؟"],
+  ["refusing to promise in Arabic", "لا يمكنني تأكيد استرداد المبلغ. سيراجع فريقنا طلبك.", ["K3"], "أين المبلغ؟"],
+  ["asking for a demo time", "Which day suits you for the demo? Our team will confirm it.", [], "I want a demo"],
   ["numbered steps", "1. Open the website\n2. Choose a store", [], "how to order"],
 ])("allows %s", (_name, reply, used, customer) => {
   expect(check(reply, used, customer)).toEqual([]);
@@ -40,6 +43,11 @@ test.each([
   ["an order status", "Your order is on its way.", [], "where is my order"],
   ["an order status in Roman Urdu", "Aap ka order raste mein hai.", [], "order kahan hai"],
   ["an order status in Urdu", "آپ کا آرڈر راستے میں ہے۔", [], "میرا آرڈر کہاں ہے"],
+  ["a refund promise in Arabic", "سيتم استرداد المبلغ قريبًا.", ["K3"], "أريد استرداد المبلغ"],
+  ["an order status in Arabic", "طلبك في الطريق.", [], "أين طلبي؟"],
+  ["an invented price in Arabic", "السعر ٩٠ ريال.", [], "كم السعر؟"],
+  ["a confirmed booking", "Your demo has been scheduled.", [], "can I get a demo"],
+  ["a confirmed booking in Arabic", "تم تأكيد الموعد.", [], "أريد موعدًا"],
   ["an unknown link", "See https://evil.example/pay", [], "link?"],
   ["a look-alike link", "See https://eatinbudget.com.evil.example/", [], "link?"],
   ["an unknown email", "Write to boss@example.com", [], "email?"],
@@ -56,6 +64,17 @@ test("normalizes digits and thousands", () => {
 test("guesses the customer's language", () => {
   expect(guessLanguage("mera order kahan hai", "")).toBe("roman_ur");
   expect(guessLanguage("میرا آرڈر", "")).toBe("ur");
+  expect(guessLanguage("أين طلبي؟", "")).toBe("ar");
+  expect(guessLanguage("السلام عليكم", "ar")).toBe("ar");
   expect(guessLanguage("Where is my order?", "")).toBe("en");
   expect(guessLanguage("12345", "roman_ur")).toBe("roman_ur");
+});
+
+test("messages without a language of their own", () => {
+  for (const text of ["1235", "👍", "?", "ok", "Sana Khan", "https://example.com/a"]) expect([text, isNeutral(text)]).toEqual([text, true]);
+  for (const text of ["urdu please", "in English", "I want to register", "جی", "mera order kahan hai"]) expect([text, isNeutral(text)]).toEqual([text, false]);
+  expect(expectedScript("ok", "ar")).toBe("arabic");
+  expect(expectedScript("ok", "")).toBeNull();
+  expect(expectedScript("urdu please", "en")).toBeNull();
+  expect(expectedScript("Where is my order?", "ur")).toBe("latin");
 });
