@@ -100,29 +100,36 @@ test("a number reaches only its own business", async () => {
   expect(row.business_id).toBe(s.visionaries);
 });
 
-test("STOP still counts after staff take over and close the chat, until they hand it back to the AI", async () => {
+test("STOP ends every message until the customer writes START, whatever staff do", async () => {
   const from = person();
-  await s.incoming(eib, whatsapp(EIB, text(id(), "Stop.", from))); await s.settle();
+  const say = async (words: string) => { await s.incoming(eib, whatsapp(EIB, text(id(), words, from))); await s.settle(); };
+  await say("hello");
+  s.state.sent.length = 0;
   const [c] = await s.sql`select c.id from studio.conversations c join studio.contacts t on t.id = c.contact_id where t.external_id = ${from}`;
-  const path = `/businesses/${s.eib}/conversations/${c.id}`;
-  await s.agent("POST", `${path}/take-over`); await s.agent("POST", `${path}/close`);
-  await s.sql`update studio.conversations set ai_paused = false where id = ${c.id}`; // What the version before this one did.
-  const calls = s.state.aiCalls.length;
-  await s.incoming(eib, whatsapp(EIB, text(id(), "hello again", from))); await s.settle();
-  expect(s.state.aiCalls).toHaveLength(calls);
-  await s.agent("POST", `${path}/resume`); await s.settle();
-  expect(s.state.aiCalls).toHaveLength(calls + 1);
-});
-
-test("STOP is respected", async () => {
-  const from = person();
-  await s.incoming(eib, whatsapp(EIB, text(id(), "STOP", from)));
-  await s.incoming(eib, whatsapp(EIB, text(id(), "hello again", from)));
-  await s.settle();
+  const chat = `/businesses/${s.eib}/conversations/${c.id}`;
+  const state = async () => (await s.sql`select ai_paused, opted_out from studio.conversations where id = ${c.id}`)[0];
+  await say("Stop.");
+  await say("hello again");
+  expect((await s.agent("POST", `${chat}/resume`)).status).toBe(409);
+  expect((await s.agent("POST", `${chat}/reply`, { text: "Hi" })).status).toBe(409);
+  await s.agent("POST", `${chat}/take-over`);
+  await s.agent("POST", `${chat}/close`);
+  expect(await state()).toEqual({ ai_paused: true, opted_out: true });
+  // The database refuses as well, so an older version of the app cannot lift it either.
+  await s.sql`update studio.conversations set ai_paused = false, opted_out = false where id = ${c.id}`;
+  expect(await state()).toEqual({ ai_paused: true, opted_out: true });
+  await expect(s.sql`insert into studio.messages (business_id, conversation_id, direction, author, body) values (${s.eib}, ${c.id}, 'out', 'staff', 'Hi')`).rejects.toThrow("STOP");
+  // Erasing the chat keeps the number and its STOP, and nothing else.
+  expect((await s.admin("DELETE", chat)).status).toBe(200);
+  await s.sql`update studio.conversations set last_message_at = now() - interval '10 years' where id = ${c.id}`;
+  await s.sql`select studio.purge_old_data()`; // The daily clean-up keeps it too.
+  expect(await state()).toEqual({ ai_paused: true, opted_out: true });
+  expect((await s.sql`select body from studio.messages where conversation_id = ${c.id}`).map((m) => m.body)).toEqual(["Stop."]);
+  await say("please start my order");
   expect(s.state.sent).toHaveLength(0);
-  const [c] = await s.sql`select c.id from studio.conversations c join studio.contacts t on t.id = c.contact_id where t.external_id = ${from}`;
-  await s.agent("POST", `/businesses/${s.eib}/conversations/${c.id}/resume`); await s.settle();
-  expect(s.state.aiCalls.at(-1)!.messages.at(-1)!.content).toBe("hello again"); // Staff can bring the AI back.
+  await say("START");
+  expect(await state()).toEqual({ ai_paused: false, opted_out: false });
+  expect(s.state.sent).toHaveLength(1);
 });
 
 test("staff can reply on WhatsApp, but only within 24 hours", async () => {

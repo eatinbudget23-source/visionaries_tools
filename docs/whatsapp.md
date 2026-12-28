@@ -35,7 +35,7 @@ A number that is not marked as a test number cannot be turned on until the secre
 | Delivery status | Sent, delivered, read and failed are stored per message |
 | 24-hour rule | Staff cannot send a normal reply after 24 hours. Message templates are not built yet |
 | Customers with a username | Meta may send a user ID instead of a phone number. Replies then go to that ID. If Meta later sends the phone number, a second chat starts |
-| Opt-out | STOP or UNSUBSCRIBE pauses the AI and closes the chat |
+| Opt-out | STOP or UNSUBSCRIBE, as the whole message, ends all messages from the AI and from staff. Only the customer can lift it, by writing START, SUBSCRIBE or UNSTOP. Erasing the chat keeps the number and its STOP |
 | Separate accounts | Each number has its own credentials and belongs to one agent |
 
 ## Connection health

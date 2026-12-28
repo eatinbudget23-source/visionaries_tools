@@ -5,7 +5,7 @@ import { Resolve, type Ticket, TicketStatus } from "./Tickets.tsx";
 import { Action, Confirm, scriptClass, Loading, Page, Tag, when, words } from "../ui.tsx";
 
 interface Row {
-  id: string; status: string; ai_paused: boolean; name: string; phone: string; source: string; preview: string | null;
+  id: string; status: string; ai_paused: boolean; opted_out: boolean; name: string; phone: string; source: string; preview: string | null;
   last_message_at: string; reason: string | null; details: string | null; order_number: string; assigned_to: string | null; intent: string; summary: string;
 }
 interface Talk {
@@ -45,6 +45,7 @@ export function Inbox({ business, manager, refresh, item }: PageProps) {
 }
 
 function State({ row }: { row: Row }) {
+  if (row.opted_out) return <Tag>Wrote STOP</Tag>;
   if (row.status === "human") return <Tag tone="wait">With staff, AI silent</Tag>;
   if (row.status === "waiting") return <Tag tone="wait">{row.ai_paused ? "Needs a person, AI paused" : "Needs a person"}</Tag>;
   if (row.status === "closed") return <Tag>Closed</Tag>;
@@ -68,10 +69,10 @@ function Conversation({ business, id, manager, changed, closed }: { business: st
         <div className="row spread">
           <div><h2>{who(c)}</h2><small>{SOURCES[c.source] ?? c.source}{c.phone && c.name ? `, +${c.phone}` : ""}{c.order_number && `, order ${c.order_number}`}</small></div>
           <div className="row">
-            {c.status !== "human" && <Action run={act("take-over")}>Take over</Action>}
-            {(c.ai_paused || c.status === "closed") && <Action run={act("resume")}>Hand back to AI</Action>}
+            {c.status !== "human" && !c.opted_out && <Action run={act("take-over")}>Take over</Action>}
+            {(c.ai_paused || c.status === "closed") && !c.opted_out && <Action run={act("resume")}>Hand back to AI</Action>}
             {c.status !== "closed" && <Action run={act("close")}>Close</Action>}
-            {manager && <Confirm question="Erase this chat and its lead for good?" run={async () => { await api("DELETE", path); closed(); }}>Delete</Confirm>}
+            {manager && <Confirm question={c.opted_out ? "Erase this chat and its lead for good? The number and its STOP are kept, so nobody writes to them." : "Erase this chat and its lead for good?"} run={async () => { await api("DELETE", path); closed(); }}>Delete</Confirm>}
           </div>
         </div>
         {requests.map((h) => (
@@ -94,10 +95,10 @@ function Conversation({ business, id, manager, changed, closed }: { business: st
           </div>
         ))}
       </div>
-      <div className="reply">
+      {c.opted_out ? <p className="pad notice">This customer wrote STOP. Nobody can message them until they write START.</p> : <div className="reply">
         <textarea aria-label="Your reply" dir="auto" placeholder="Write a reply. Sending it pauses the AI for this chat." value={text} onChange={(e) => setText(e.target.value)} />
         <Action className="primary" run={async () => { if (!text.trim()) return; await act("reply", { text })(); setText(""); }}>Send</Action>
-      </div>
+      </div>}
     </div>
   );
 }

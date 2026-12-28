@@ -416,7 +416,7 @@ const approveKnowledge: Handler = async (call) => {
 const listConversations: Handler = (call) => {
   const waiting = call.query.get("filter") === "waiting";
   return tenant(call, (tx) => tx`
-    select c.id, c.status, c.ai_paused, c.language, c.intent, c.order_number, c.assigned_to, c.last_message_at, c.last_customer_at,
+    select c.id, c.status, c.ai_paused, c.opted_out, c.language, c.intent, c.order_number, c.assigned_to, c.last_message_at, c.last_customer_at,
       ct.name, case when ct.kind = 'whatsapp' then ct.external_id else '' end as phone, coalesce(ch.provider, l.kind) as source,
       h.reason, h.details,
       (select left(m.body, 140) from studio.messages m where m.conversation_id = c.id order by m.seq desc limit 1) as preview
@@ -431,7 +431,7 @@ const listConversations: Handler = (call) => {
 const getConversation: Handler = (call) =>
   tenant(call, async (tx) => ({
     conversation: found((await tx`
-      select c.id, c.status, c.ai_paused, c.language, c.intent, c.order_number, c.summary, c.assigned_to, c.last_customer_at,
+      select c.id, c.status, c.ai_paused, c.opted_out, c.language, c.intent, c.order_number, c.summary, c.assigned_to, c.last_customer_at,
         ct.name, case when ct.kind = 'whatsapp' then ct.external_id else '' end as phone, coalesce(ch.provider, l.kind) as source
       from studio.conversations c join studio.contacts ct on ct.id = c.contact_id
       left join studio.channels ch on ch.id = c.channel_id left join studio.web_links l on l.id = c.web_link_id
@@ -461,11 +461,14 @@ interface Target {
   recipient: string;
   /** WhatsApp allows free text only within 24 hours of the customer's last message. */
   can_write: boolean;
+  opted_out: boolean;
 }
+
+const OPTED_OUT = "This customer wrote STOP. Nobody can message them until they write START.";
 
 const lockTarget = async (tx: Tx, call: Call): Promise<Target> =>
   found((await tx<Target[]>`
-    select c.id, c.status, c.language, c.channel_id, ch.provider, ch.phone_number_id, ct.external_id as recipient,
+    select c.id, c.status, c.language, c.channel_id, c.opted_out, ch.provider, ch.phone_number_id, ct.external_id as recipient,
       c.channel_id is null or coalesce(c.last_customer_at > now() - interval '24 hours', false) as can_write
     from studio.conversations c join studio.contacts ct on ct.id = c.contact_id
     left join studio.channels ch on ch.id = c.channel_id where c.id = ${call.id} for update of c`)[0]);
@@ -505,7 +508,7 @@ const takeOver: Handler = async (call) => {
     await assign(tx, call);
     await audit(tx, call, "conversation.take_over", call.id);
     const text = JOINED[target.language as keyof typeof JOINED] ?? JOINED.en;
-    const tell = target.status !== "human" && target.can_write;
+    const tell = target.status !== "human" && target.can_write && !target.opted_out;
     return { target, text, messageId: tell ? await addMessage(tx, call, target, "system", text) : null };
   });
   // The chat is taken over even if this message fails. The inbox shows that it was not delivered.
@@ -516,8 +519,9 @@ const takeOver: Handler = async (call) => {
 /** The AI answers again, starting with what the customer wrote meanwhile. Unfinished requests stay with the team. */
 const handBack: Handler = async (call) => {
   const queued = await tenant(call, async (tx) => {
+    if ((await lockTarget(tx, call)).opted_out) throw new HttpError(409, OPTED_OUT);
     found((await tx`
-      update studio.conversations c set ai_paused = false, paused_at = null, paused_for = null, opted_out = false, assigned_to = null,
+      update studio.conversations c set ai_paused = false, paused_at = null, paused_for = null, assigned_to = null,
         status = case when exists (select 1 from studio.handovers h where h.conversation_id = c.id and h.status <> 'resolved') then 'waiting' else 'open' end
       where id = ${call.id} returning id`)[0]);
     await tx`update studio.handovers set status = 'open', handled_by = null where conversation_id = ${call.id} and status = 'taken'`;
@@ -545,6 +549,7 @@ const resolveTicket: Handler = async (call) => {
     const ticket = found((await tx`select conversation_id, number from studio.handovers where id = ${call.id} and status <> 'resolved'`)[0]);
     const chat: Call = { ...call, id: ticket.conversation_id };
     const target = await lockTarget(tx, chat);
+    if (tell && target.opted_out) throw new HttpError(409, `${OPTED_OUT} Resolve it without telling the customer.`);
     if (tell && !target.can_write) throw new HttpError(409, "WhatsApp only allows free replies within 24 hours of the customer's last message. Resolve it without telling the customer.");
     await tx`update studio.handovers set status = 'resolved', resolved_at = now(), handled_by = ${call.staff.email}, resolution = ${note} where id = ${call.id}`;
     await tx`update studio.conversations c set status = 'open' where id = ${chat.id} and status = 'waiting'
@@ -602,6 +607,7 @@ const staffReply: Handler = async (call) => {
   const { text } = await body(call, z.object({ text: z.string().trim().min(1).max(4000) }));
   const { target, messageId } = await tenant(call, async (tx) => {
     const target = await lockTarget(tx, call);
+    if (target.opted_out) throw new HttpError(409, OPTED_OUT);
     if (!target.can_write) throw new HttpError(409, "WhatsApp only allows free replies within 24 hours of the customer's last message.");
     await assign(tx, call);
     await tx`update studio.messages set answered = true where conversation_id = ${call.id} and direction = 'in' and not answered`;

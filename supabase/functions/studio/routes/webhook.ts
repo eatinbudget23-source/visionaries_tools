@@ -95,11 +95,11 @@ async function saveInbound(tx: Tx, channel: Channel, message: InboundMessage, de
   const [contact] = await tx<{ id: string }[]>`
     insert into studio.contacts as c (business_id, kind, external_id, name) values (${business}, 'whatsapp', ${message.from}, ${message.name})
     on conflict (business_id, kind, external_id) do update set name = coalesce(nullif(excluded.name, ''), c.name) returning id`;
-  const [conversation] = await tx<{ id: string; ai_paused: boolean; business_paused: boolean }[]>`
+  const [conversation] = await tx<{ id: string; business_paused: boolean }[]>`
     insert into studio.conversations as c (business_id, contact_id, channel_id) values (${business}, ${contact.id}, ${channel.id})
     on conflict (channel_id, contact_id) where channel_id is not null do update set updated_at = now()
-    returning id, ai_paused, (select ai_paused or status <> 'active' from studio.businesses) as business_paused`;
-  // Meta requires opt-out requests to be respected.
+    returning id, (select ai_paused or status <> 'active' from studio.businesses) as business_paused`;
+  // The database pauses the chat for good. Only the customer can lift it, by writing START.
   const optOut = /^\s*(stop|unsubscribe)\s*[.!]?\s*$/i.test(message.text);
   const [saved] = await tx`
     insert into studio.messages (business_id, conversation_id, direction, author, kind, body, provider_message_id, answered)
@@ -107,12 +107,12 @@ async function saveInbound(tx: Tx, channel: Channel, message: InboundMessage, de
     on conflict (business_id, provider_message_id) do nothing returning id`;
   if (!saved) return false;
 
+  const [{ ai_paused }] = await tx<{ ai_paused: boolean }[]>`select ai_paused from studio.conversations where id = ${conversation.id}`;
   await tx`
     update studio.conversations set last_customer_at = now(), last_message_at = now(),
-      ai_paused = ai_paused or ${optOut}, opted_out = opted_out or ${optOut},
-      status = case when ${optOut} then 'closed' when status = 'closed' then ${conversation.ai_paused ? "waiting" : "open"} else status end
+      status = case when ${optOut} then 'closed' when status = 'closed' then ${ai_paused ? "waiting" : "open"} else status end
     where id = ${conversation.id}`;
-  if (optOut || conversation.ai_paused || conversation.business_paused) return false;
+  if (ai_paused || conversation.business_paused) return false;
   await enqueueReply(tx, business, conversation.id, debounceMs);
   return true;
 }
