@@ -1,0 +1,18 @@
+/*
+Theme Name: Visionaries AI
+Description: Block theme for Visionaries AI in the AI Studio colours: deep teal, marigold and soft grey-green. Can show the Visionaries chat widget on every page (Appearance > Customize > Visionaries chat).
+Version: 1.1.0
+Author: Visionaries
+Requires at least: 6.6
+Tested up to: 6.9
+Requires PHP: 7.4
+License: GNU General Public License v2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+Text Domain: visionaries-ai
+Tags: full-site-editing, block-patterns, custom-colors, one-column, wide-blocks
+*/
+
+:where(.wp-element-button, .wp-block-button__link):focus-visible,
+a:focus-visible { outline: 3px solid var(--wp--preset--color--marigold); outline-offset: 2px; }
+.va-card { border: 1px solid var(--wp--preset--color--line); border-radius: 14px; background: var(--wp--preset--color--sheet); }
+.va-pill { display: inline-block; background: var(--wp--preset--color--marigold-wash); color: var(--wp--preset--color--marigold-ink); border-radius: 999px; padding: 2px 12px; font-size: 14px; font-weight: 650; }

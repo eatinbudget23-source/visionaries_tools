@@ -3,3 +3,4 @@ dashboard/dist/
 .env*
 .pgdata/
 supabase/.temp/
+wordpress-theme/*.zip
